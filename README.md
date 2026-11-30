@@ -1,6 +1,6 @@
-# 内容工作台 · 公众号 / 头条号 内容 Agent
+# 内容工作台 · 公众号内容 Agent
 
-一个自托管的**内容生产流水线**：从热榜选题、AI 写稿、排版、配图、做封面，一直到**存进公众号 / 头条号的草稿箱**。
+一个自托管的**内容生产流水线**：从热榜选题、AI 写稿、排版、配图、做封面，一直到**存进公众号的草稿箱**。
 
 不是"AI 写一篇给你复制粘贴"，而是把「选题 → 写作 → 自检 → 排版 → 配图 → 封面 → 投递草稿」整条链路串起来，
 每一环都有硬指标回读，出问题能看见是哪一环。**发布永远需要人工点确认**，程序不会自己发东西出去。
@@ -9,7 +9,7 @@
 热榜/自定选题 ──▶ 写稿(LLM) ──▶ 自检(字数/结构/违禁词)
                                     │
                                     ▼
-              存草稿(公众号接口 / 头条浏览器) ◀── 封面 ◀── 配图/AI生图 ◀── 排版(内联样式)
+              存草稿(公众号接口) ◀── 封面 ◀── 配图/AI生图 ◀── 排版(内联样式)
                                     │
                                     ▼
                           人工确认后再发布
@@ -45,13 +45,13 @@
 
 ## 能力矩阵
 
-| 能力 | 公众号 | 头条号 | 大众点评 |
-|---|---|---|---|
-| 存草稿 | ✅ 官方接口 | ✅ 浏览器自动化 | ❌ 未接入 |
-| 定时任务 | ✅ | ✅ | — |
-| 正文配图 | ✅ 自动抓图 / AI 生图 | ✅ 同左 | — |
-| 封面（标题压图） | ✅ | ✅ | — |
-| 正式发布 | ⚠️ 需人工二次确认 | ❌ 只做草稿 | — |
+| 能力 | 公众号 | 大众点评 |
+|---|---|---|
+| 存草稿 | ✅ 官方接口 | ❌ 未接入 |
+| 定时任务 | ✅ | — |
+| 正文配图 | ✅ 自动抓图 / AI 生图 | — |
+| 封面（标题压图） | ✅ | — |
+| 正式发布 | ⚠️ 需人工二次确认 | — |
 
 > 大众点评没有对外发文接口，目前只做了账号、人设、排版主题的存储位，等有需要再单独做后台自动化。
 
@@ -89,7 +89,6 @@
 **投递**
 
 - 公众号：建草稿走接口，正文图和封面两套接口分开走，回读校验图片数量
-- 头条号：扫码登录一次，之后无头浏览器填写发文页并存草稿；**不碰发布**
 
 ---
 
@@ -112,30 +111,16 @@ docker compose logs -f      # 看启动日志
 
 ### 国内构建加速
 
-镜像里要下 Chromium 和 apt 包，国内直连很慢（实测官方 CDN 0KB/s）。三个 arg 都支持换源：
+国内直连 apt / pypi 很慢，两个 arg 都支持换源：
 
 ```bash
 docker build \
   --build-arg APT_MIRROR=mirrors.tuna.tsinghua.edu.cn \
   --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple \
-  --build-arg PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright \
   -t wxwb:latest .
 ```
 
-浏览器那个源默认就走 npmmirror（国内外都通，实测 19MB/s），一般不用改。
-
-### 不要浏览器（只做公众号）
-
-头条号草稿是浏览器自动化做的，镜像里因此带了 Chromium，体积约 2.3G。
-不需要头条就用精简版，400M 左右：
-
-```bash
-docker build -f Dockerfile.slim -t wxwb:slim .
-docker run -d --name wxwb -p 8899:8899 -v ./data:/data \
-  -e WXWB_ADMIN_PASSWORD='换个强密码' wxwb:slim
-```
-
-> 实测过：容器内健康检查 200、登录正常、中文字体齐、Chromium 能启动（159.0.8154.6）。
+镜像里没有浏览器（用不上），体积 400M 左右。
 
 ### 挂在子路径 / 反向代理后面
 
@@ -160,21 +145,40 @@ your-domain.com {
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
-# 头条号功能需要浏览器内核
-python -m playwright install --with-deps chromium
-
 # 缺中文字体的话封面会变方块（Debian/Ubuntu）
 sudo apt install fonts-noto-cjk
 
 WXWB_ADMIN_PASSWORD='换个强密码' python run.py --host 0.0.0.0 --port 8899
 ```
 
-Windows 上用 `tools/install_browser.py` 装浏览器更省心（走国内镜像）：
+---
+
+## 打包成 Windows exe（对方不用装 Python）
 
 ```bash
-python tools/install_browser.py --check     # 看装没装
-python tools/install_browser.py             # 装
+build_exe.bat          # 单文件：dist\wxwb.exe
+build_exe.bat dir      # 目录版：dist\wxwb\wxwb.exe（免解压，启动快）
 ```
+
+也可以直接调 PyInstaller：
+
+```bash
+pip install pyinstaller
+python -m PyInstaller --noconfirm --clean wxwb.spec
+```
+
+打出来的 exe 双击就起服务并自动打开浏览器，行为说明：
+
+| 项 | 说明 |
+|---|---|
+| 数据目录 | `%LOCALAPPDATA%\wxwb`（数据库、图片、封面、日志都在这），可用 `WXWB_DATA` 改 |
+| 端口 | 默认 `8899`，被占用时自动往后找 |
+| 控制台 | 保留着——首次启动的管理员密码、运行日志都打在窗口里；关窗口＝退出 |
+| 首次密码 | 启动时会打印随机密码；想让 exe 用固定密码，先在系统里设 `WXWB_ADMIN_PASSWORD` |
+| 中文字体 | 用系统的微软雅黑（`C:\Windows\Fonts\msyhbd.ttc`），Windows 上有 |
+
+> 如果双击报 `Could not create temporary directory!`（单文件版解压失败，多见于装了管控软件的公司电脑），
+> 改用 `build_exe.bat dir` 的目录版——它不往 `%TEMP%` 解压。
 
 ---
 
@@ -183,7 +187,6 @@ python tools/install_browser.py             # 装
 1. **模型**：设置页填一个 OpenAI 兼容的对话模型。默认给 DeepSeek（`https://api.deepseek.com` + `deepseek-chat`），国内直连、一个 key 就能用。
 2. **账号**：
    - 公众号：填 AppID / AppSecret（服务器出口 IP 要在这个号的**接口 IP 白名单**里，否则会 40164）
-   - 头条号：账号页点「扫码登录」，用今日头条 App 扫一次，登录态存在本机
 3. **AI 生图**（可选）：设置页选后端（智谱 CogView / 通义万相 / 本地 SD / 任意 OpenAI 兼容中转），填 key。想用虚拟人物，还要填「参考图模型」。
 
 配完就能在工作台选个选题、点生成。
@@ -222,26 +225,12 @@ data/
 
 - **必须走 HTTPS**。登录密码是明文 POST，明文 HTTP 下等于裸奔
 - 不要直接 `0.0.0.0:8899` 暴露到公网；用 Caddy/Nginx 反代 + TLS
-- 头条号的登录态（cookies / 浏览器 profile）就存在 `data/` 里，等于账号密码，别乱传
 - 文章发布设计成**二次确认**，就是防手滑。别把 `allow_publish` 当成"随便发"的开关
 
 ## 常见问题
 
 **公众号报 `40164 invalid ip`**
 服务器出口 IP 不在白名单。到公众号后台「设置与开发 → 基本配置 → IP 白名单」加上。
-
-**头条草稿存不上，接口返回 `7050 保存失败`**
-这个错误码有三个完全不同的成因，按顺序排查：
-
-1. **被限流**：短时间连续推了太多次，**所有**保存都会 7050（连纯文字也一样），歇十几分钟就恢复。代码里有冷却闸（默认两次投递间隔 180 秒，设置项 `toutiao_min_gap`）。
-2. **请求头带 `HeadlessChrome`**：项目已用 CDP 覆盖成正常 Chrome；如果又出现，说明头条加了新检测。
-3. **正文图片**：直接粘外链 `<img>` 会被编辑器吞掉（DOM 里有、`content` 里没有），保存随即 7050。现在改成把图片文件本身粘进去，由头条自己的上传器接管。
-
-失败时会在 `data/uploads/` 留一份 `_toutiao_save_debug_*.json` 取证（真实请求头、`content` 长度、img 标签、全部表单字段、服务端原始响应），成功那次则在 `data/logs/` 留一份，方便对照。详细排查过程见 [docs/notes.md](docs/notes.md)。
-
-**头条草稿存出来正文是空的**
-编辑器里按 ESC 会让页面进入「放弃编辑」，之后的自动保存就不带正文了。
-代码里已经不再按 ESC，并会核对编辑器实际字数，填不进去就中止，不会留空稿。
 
 **封面中文变成方块**
 缺中文字体。装 `fonts-noto-cjk`，或用 `WXWB_FONT` 指定一个中文字体文件。
@@ -267,17 +256,19 @@ app/
 ├── characters.py  虚拟人物：参考图、外形描述
 ├── cover.py       封面：标题压图
 ├── wechat.py      公众号接口客户端
-├── toutiao.py     头条号浏览器自动化
 ├── topics.py      热榜选题
 ├── scheduler.py   定时任务
 ├── personas.py    人设预设
 ├── db.py          SQLite + 轻量迁移
 └── templates/ static/
-tools/             浏览器安装、头条校准 CLI
+launcher.py        桌面版启动器：起服务 + 开浏览器（打包 exe 的入口）
+wxwb.spec          PyInstaller 打包配置
+build_exe.bat      一键打包（`build_exe.bat dir` 打免解压的目录版）
+tools/             运维小工具（重置管理员密码等）
 deploy/            可选：VPS 一键部署脚本（systemd + Caddy）
 ```
 
-技术栈：FastAPI + Jinja2 + SQLite + 原生 JS，没有前端构建步骤。Playwright 只在头条号那条链路上用。
+技术栈：FastAPI + Jinja2 + SQLite + 原生 JS，没有前端构建步骤，也没有浏览器依赖。
 
 ## 路线图
 

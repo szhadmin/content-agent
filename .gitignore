@@ -31,3 +31,9 @@ data/shots/
 
 # 本地导出的调试文件
 _tmp_*
+
+# 打包产物
+build/
+build_dir/
+dist/
+dist_dir/

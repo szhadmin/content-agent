@@ -3,7 +3,7 @@
 {% block main %}
 
 <h1>账号</h1>
-<p class="sub">按<b>平台</b>分开管理：公众号走接口，头条号走浏览器扫码登录，大众点评还没接。
+<p class="sub">按<b>平台</b>分开管理：公众号走接口，大众点评还没接。
 每个号可以有自己的<b>人设</b>、<b>写作规范</b>、<b>排版主题</b>和<b>配图数量</b>；
 AppSecret 加密存本地库，界面上只显示掩码。</p>
 
@@ -18,14 +18,7 @@ AppSecret 加密存本地库，界面上只显示掩码。</p>
 {% if not accounts %}
 <div class="alert info">
   还没有账号，先在下面添加一个。公众号要在后台把服务器公网 IP 加进「IP白名单」，
-  否则接口返回 40164；头条号添加完点「扫码登录」就行。
-</div>
-{% endif %}
-
-{% if legacy_tt %}
-<div class="alert info">
-  检测到本机还有一份老版本的头条登录态（<code>data/toutiao_state.json</code>），
-  但还没有头条号账号。按下面「头条号」区加一个账号，它会自动认领这份登录态，不用重扫。
+  否则接口返回 40164。
 </div>
 {% endif %}
 
@@ -96,7 +89,6 @@ AppSecret 加密存本地库，界面上只显示掩码。</p>
     </div>
     <p class="note" style="margin-top:10px">
       写作规范不填就用「设置」里的全局规范；人设会追加在规范最前面，两者可以叠加。
-      头条号不用填 AppID / AppSecret，添加完在下面的卡片上点「扫码登录」。
     </p>
   </div>
 </details>
@@ -130,22 +122,9 @@ AppSecret 加密存本地库，界面上只显示掩码。</p>
         {% else %}
         <span class="badge">{{ {'ai': 'AI 图', 'mixed': '网图+AI'}.get(a.image_source or 'web', '网图') }}</span>
         {% endif %}
-        {% if key == 'toutiao' %}
-          {% set tt = tt_status.get(a.id) or {} %}
-          {% if tt.logged_in %}<span class="badge green">已登录</span>
-          {% elif tt.expired %}<span class="badge err">登录态过期</span>
-          {% else %}<span class="badge warn">未登录</span>{% endif %}
-        {% endif %}
       </div>
       {% if key == 'wechat' %}
       <div class="note" style="margin-top:4px;font-family:monospace">{{ a.appid }}</div>
-      {% endif %}
-      {% if key == 'toutiao' %}
-        {% set tt = tt_status.get(a.id) or {} %}
-        <div class="note" style="margin-top:4px">
-          {% if tt.logged_in %}登录态存于本机，{{ tt.saved_at }} 存的{{ '，有效期到 ' + tt.expires_at if tt.expires_at else '（会话级 Cookie，重启浏览器可能要重扫）' }}
-          {% else %}还没扫码登录。发文只能由本机的浏览器会话执行，别人扫的码不能共用。{% endif %}
-        </div>
       {% endif %}
       {% if a.topic_domain %}<div class="note">领域：{{ a.topic_domain }}</div>{% endif %}
       {% if a.persona %}<div class="note" style="margin-top:6px;white-space:pre-wrap">{{ a.persona[:200] }}{{ '…' if a.persona|length > 200 }}</div>{% endif %}
@@ -158,28 +137,10 @@ AppSecret 加密存本地库，界面上只显示掩码。</p>
         {{ '关闭发布' if a.allow_publish else '允许发布' }}
       </button>
       {% endif %}
-      {% if key == 'toutiao' %}
-      <button data-tt-login="{{ a.id }}" type="button">扫码登录</button>
-      <button data-tt-logout="{{ a.id }}" type="button">忘掉登录态</button>
-      {% endif %}
       <button data-def="{{ a.id }}" type="button">设为默认</button>
       <button class="danger" data-del="{{ a.id }}" type="button">删除</button>
     </div>
   </div>
-
-  {% if key == 'toutiao' %}
-  <div data-tt-panel="{{ a.id }}" style="display:none;margin-top:14px;border-top:1px dashed var(--line);padding-top:14px">
-    <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start">
-      <img data-tt-qr="{{ a.id }}" alt="头条登录二维码"
-           style="width:200px;height:200px;border:1px solid var(--line);border-radius:8px;background:#fff;visibility:hidden" />
-      <div style="flex:1;min-width:220px">
-        <p class="note" data-tt-msg="{{ a.id }}" style="margin:0 0 8px">点「扫码登录」生成二维码</p>
-        <p class="note" style="margin:0">用<b>今日头条 App</b> 扫。登录态只存本机，
-          不会同步给别的设备。</p>
-      </div>
-    </div>
-  </div>
-  {% endif %}
 
   {% if key == 'dianping' %}
   <div class="alert warn" style="margin-top:12px;font-size:12.5px">
@@ -234,7 +195,7 @@ AppSecret 加密存本地库，界面上只显示掩码。</p>
         <div class="inline">
           <label class="f"><span>内容模式</span>
             <select id="e-mode-{{ a.id }}">
-              <option value="article" {{ 'selected' if (a.content_mode or 'article')=='article' }}>长文（公众号/头条正文）</option>
+              <option value="article" {{ 'selected' if (a.content_mode or 'article')=='article' }}>长文（公众号正文）</option>
               <option value="photo" {{ 'selected' if a.content_mode=='photo' }}>人物日常（几张图 + 几句口语）</option>
             </select>
           </label>
@@ -273,8 +234,6 @@ AppSecret 加密存本地库，界面上只显示掩码。</p>
     <li><b>公众号</b> <code>40164</code>：服务器 IP 不在白名单 → 后台「基本配置 → IP白名单」</li>
     <li><b>公众号</b> <code>40125 / 40001</code>：AppSecret 不对 → 重新生成（会作废旧 token）</li>
     <li><b>公众号</b> <code>48001</code>：没有发布权限 → 多数订阅号只能建草稿</li>
-    <li><b>头条号</b> 登录过期：点「扫码登录」重扫，登录态存本机 <code>data/toutiao_state_&lt;账号id&gt;.json</code></li>
-    <li><b>头条号</b> 提示「要绑定手机号」：头条的硬性要求，只能人工去绑一次，绑完再投递</li>
     <li><b>大众点评</b>：未接入，见上面说明</li>
   </ul>
 </div>
@@ -309,7 +268,6 @@ function syncPlatformFields() {
   });
   const hints = {
     wechat: '公众号：填 AppID / AppSecret，能建草稿、能发布（看号有没有权限）。',
-    toutiao: '头条号：不用填 AppID，添加完在下面卡片上点「扫码登录」，之后只能从本机投递。',
     dianping: '大众点评：暂未接入投递，只能存人设和规范。',
   };
   $('#n-hint').textContent = hints[p] || '';
@@ -401,65 +359,6 @@ $$('[data-del]').forEach(b => b.addEventListener('click', async () => {
   if (!confirm('删除这个账号？（稿件不会跟着删）')) return;
   try { await api(`/api/accounts/${b.dataset.del}/delete`, {}); location.reload(); }
   catch (err) { toast(err.message, 'err'); }
-}));
-
-/* ---------- 头条号：扫码登录 / 忘掉登录态 ---------- */
-const ttTimers = {};
-
-function renderTt(aid, t) {
-  const panel = document.querySelector(`[data-tt-panel="${aid}"]`);
-  const qr = document.querySelector(`[data-tt-qr="${aid}"]`);
-  const msg = document.querySelector(`[data-tt-msg="${aid}"]`);
-  if (!panel) return;
-  const lg = (t && t.login) || {};
-  const scanning = lg.state === 'starting' || lg.state === 'waiting';
-  panel.style.display = (scanning || (t && !t.logged_in)) ? '' : 'none';
-  msg.textContent = scanning
-    ? `正在等扫码（${lg.elapsed || 0}s）：${lg.message || ''}`
-    : (lg.message || '点「扫码登录」生成二维码，每 3 秒自动刷新');
-  if (t && t.qr) { qr.src = P + t.qr; qr.style.visibility = 'visible'; }
-  else { qr.style.visibility = 'hidden'; qr.removeAttribute('src'); }
-}
-
-async function ttStatus(aid) {
-  try {
-    const r = await api(`/api/toutiao/status?account_id=${aid}`, undefined, 'GET');
-    return r.toutiao;
-  } catch (e) { return null; }
-}
-
-$$('[data-tt-login]').forEach(b => b.addEventListener('click', async () => {
-  const aid = b.dataset.ttLogin;
-  busy(b, true, '打开中…');
-  try {
-    const r = await api('/api/toutiao/login', { account_id: parseInt(aid, 10) });
-    if (r.toutiao && r.toutiao.state === 'error') {
-      toast(r.toutiao.message || '打不开登录页', 'err');
-    }
-    const t = await ttStatus(aid);
-    renderTt(aid, t);
-    clearInterval(ttTimers[aid]);
-    ttTimers[aid] = setInterval(async () => {
-      const s = await ttStatus(aid);
-      renderTt(aid, s);
-      const st = (s && s.login && s.login.state) || '';
-      if (s && (s.logged_in || ['ok', 'timeout', 'error', 'cancelled'].includes(st))) {
-        clearInterval(ttTimers[aid]);
-        if (s.logged_in) { toast('登录成功', 'ok'); setTimeout(() => location.reload(), 800); }
-      }
-    }, 3000);
-  } catch (err) { toast(err.message, 'err'); }
-  finally { busy(b, false); }
-}));
-
-$$('[data-tt-logout]').forEach(b => b.addEventListener('click', async () => {
-  const aid = b.dataset.ttLogout;
-  if (!confirm('忘掉这个头条号在本机的登录态？（头条账号本身不受影响）')) return;
-  try {
-    await api('/api/toutiao/logout', { account_id: parseInt(aid, 10) });
-    toast('已清除', 'ok');
-    setTimeout(() => location.reload(), 500);
-  } catch (err) { toast(err.message, 'err'); }
 }));
 </script>
 {% endblock %}

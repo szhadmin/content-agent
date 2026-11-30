@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import aigen, characters, checks, cover as cover_mod, db, images, personas, photo, pipeline, render, scheduler, security, topics, toutiao, writer
+from . import aigen, characters, checks, cover as cover_mod, db, images, personas, photo, pipeline, render, scheduler, security, topics, writer
 from .prompts import DEFAULT_STYLE_PROMPT
 from .settings import (
     APP_NAME,
@@ -459,7 +459,6 @@ async def article_page(request: Request, article_id: int):
                        article=art, account=acc,
                        platform=platform,
                        platforms=PLATFORMS,
-                       tt_status=toutiao.login_status(acc["id"]) if platform == "toutiao" else None,
                        themes=render.THEMES,
                        theme=pipeline.account_theme(acc),
                        font_size=db.get_setting("font_size") or "medium",
@@ -751,82 +750,6 @@ async def api_article_push(article_id: int, request: Request):
     return ok(**result, state=_art_state(article_id))
 
 
-# ---------------- 头条号草稿（浏览器驱动，只存草稿） ----------------
-
-@app.get("/api/toutiao/status")
-async def api_toutiao_status(request: Request, account_id: int | None = None):
-    """前端轮询：装了 playwright 没、扫到哪一步、登录态什么时候过期。"""
-    user, redirect = guard(request)
-    if redirect:
-        return redirect
-    return ok(toutiao=toutiao.login_status(account_id or 0))
-
-
-@app.post("/api/toutiao/login")
-async def api_toutiao_login(request: Request):
-    """起后台浏览器等扫码，二维码写到 uploads 下，前端拿 /media/uploads 显示。"""
-    user, redirect = guard(request)
-    if redirect:
-        return redirect
-    body = await request.json() if await request.body() else {}
-    aid = body.get("account_id") or 0
-    try:
-        return ok(toutiao=await asyncio.to_thread(toutiao.start_login, aid))
-    except toutiao.ToutiaoError as exc:
-        return fail(str(exc), 400)
-
-
-@app.post("/api/toutiao/login/cancel")
-async def api_toutiao_login_cancel(request: Request):
-    user, redirect = guard(request)
-    if redirect:
-        return redirect
-    return ok(toutiao=toutiao.cancel_login())
-
-
-@app.post("/api/toutiao/logout")
-async def api_toutiao_logout(request: Request):
-    """只删本机登录态，头条那边不会掉线。"""
-    user, redirect = guard(request)
-    if redirect:
-        return redirect
-    body = await request.json() if await request.body() else {}
-    aid = body.get("account_id") or 0
-    toutiao.logout(aid)
-    return ok(toutiao=toutiao.login_status(aid))
-
-
-@app.post("/api/article/{article_id}/toutiao_draft")
-async def api_article_toutiao_draft(article_id: int, request: Request):
-    """把这篇稿子存进头条草稿箱。只存草稿，不会发布。"""
-    user, redirect = guard(request)
-    if redirect:
-        return redirect
-    try:
-        result = await asyncio.to_thread(pipeline.push_toutiao, article_id)
-    except toutiao.LoginRequired as exc:
-        return JSONResponse(
-            {"ok": False, "error": str(exc), "need_login": True,
-             "state": _art_state(article_id), "toutiao": toutiao.login_status()},
-            status_code=409)
-    except toutiao.ManualActionRequired as exc:
-        # 登录了但卡在绑手机/认证上：这不是报错，是「要人去处理」
-        return JSONResponse(
-            {"ok": False, "error": str(exc), "need_action": True, "action": exc.kind,
-             "state": _art_state(article_id)},
-            status_code=409)
-    except pipeline.WrongPlatform as exc:
-        return JSONResponse(
-            {"ok": False, "error": str(exc), "state": _art_state(article_id)},
-            status_code=400)
-    except Exception as exc:  # noqa: BLE001
-        log.exception("头条草稿失败")
-        return JSONResponse(
-            {"ok": False, "error": str(exc), "state": _art_state(article_id)},
-            status_code=500)
-    return ok(result=result, state=_art_state(article_id))
-
-
 @app.post("/api/article/{article_id}/publish")
 async def api_article_publish(article_id: int, request: Request):
     user, redirect = guard(request)
@@ -917,15 +840,10 @@ async def accounts_page(request: Request):
     if redirect:
         return redirect
     accs = pipeline.list_accounts()
-    # 头条号的登录态在浏览器里，跟账号绑定，所以列表上直接带出来
-    tt = {a["id"]: toutiao.login_status(a["id"]) for a in accs
-          if (a.get("platform") or "wechat") == "toutiao"}
     grouped = {k: [a for a in accs if (a.get("platform") or "wechat") == k] for k in PLATFORMS}
-    # 老版本只有一个头条登录态文件；还没建头条号账号时提示一下，建完会自动认领过去
-    legacy_tt = bool(toutiao.STATE_PATH.exists()) and not grouped.get("toutiao")
     return render_page(request, "accounts.html", user=user, active="accounts",
-                       accounts=accs, grouped=grouped, tt_status=tt,
-                       legacy_tt=legacy_tt, platforms=PLATFORMS,
+                       accounts=accs, grouped=grouped,
+                       platforms=PLATFORMS,
                        persona_presets=personas.PERSONA_PRESETS,
                        themes=render.THEMES,
                        characters=characters.list_characters())
@@ -1044,9 +962,6 @@ async def api_accounts_create(request: Request):
         return fail("名称要填")
     if platform == "wechat" and (not appid or not secret):
         return fail("公众号要填 AppID 和 AppSecret")
-    if platform == "toutiao":
-        # 头条号没有 AppID/Secret，登录态是扫码来的，这里只占个名字
-        appid = appid or f"toutiao:{name}"
     if db.query_one("SELECT id FROM accounts WHERE name=?", (name,)):
         return fail("这个名字已经有了")
     acc_id = db.insert("accounts", {

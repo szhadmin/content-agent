@@ -2,9 +2,6 @@ services:
   wxwb:
     build:
       context: .
-      args:
-        # 不需要头条号功能就改成 0，镜像小 1G 多
-        WITH_BROWSER: "1"
     image: wxwb:latest
     container_name: wxwb
     restart: unless-stopped

@@ -41,12 +41,6 @@ PLATFORMS: dict[str, dict[str, str]] = {
         "how": "接口投递：建草稿走 draft/add，正文图和封面两套接口",
         "status": "ready",
     },
-    "toutiao": {
-        "label": "头条号",
-        "short": "头条",
-        "how": "浏览器投递：扫码登录一次，之后无头浏览器填发文页，只存草稿",
-        "status": "ready",
-    },
     "dianping": {
         "label": "大众点评",
         "short": "点评",

@@ -66,7 +66,7 @@ def style_prompt(author: str, account: dict | None = None) -> str:
             head += f"\n\n选题领域限定：{domain}。写作时的例子、类比、论据优先从这个领域里取。"
         base = head + "\n\n" + base
 
-    # 平台差异拼在最后：公众号的「反问+结论 ≤15 字」不该硬套给头条
+    # 平台差异拼在最后：公众号那套「反问+结论 ≤15 字」不该硬套给别的平台
     base += "\n\n## 平台要求\n" + platform_writing_rule(account.get("platform") or "wechat")
     return base
 
@@ -211,7 +211,7 @@ def generate_article(*, topic: str, author: str, extra: str = "",
         user.append(f"补充事实/角度：{digest_hint}")
     if extra:
         user.append(f"额外要求：{extra}")
-    # 标题规则按平台来，不再把公众号那套硬塞给头条/点评
+    # 标题规则按平台来，不再把公众号那套硬塞给点评
     user.append("标题规则：" + title_rule_for(platform))
     tag_lo, tag_hi = TAG_COUNTS.get(platform, TAG_COUNTS["wechat"])
     user.append(
@@ -219,7 +219,7 @@ def generate_article(*, topic: str, author: str, extra: str = "",
         "1. 纯正文控制在 500-800 汉字之间，超过 900 字这篇就作废。\n"
         "2. 正文里必须有 5-8 处 **加粗**（标在关键判断句上），1-2 个 ## 小标题，小标题不要带「一、二、三」序号。\n"
         f"3. 结尾留一句具体的互动提问；然后**空一行，在全文最后单独一行**给 {tag_lo}-{tag_hi} 个 #话题标签。\n"
-        "   **只给这一组，不要再按平台分成「公众号话题」「头条话题」两块，也不要写平台名**——\n"
+        "   **只给这一组，不要再按平台分成「公众号话题」「点评话题」两块，也不要写平台名**——\n"
         "   这篇稿子只会投一个平台，多写的那块会原样出现在读者面前。\n"
         "4. 只输出下面这个 JSON 结构，不要加别的字段，不要用 sections/paragraphs 嵌套：\n"
         '{"title": "符合上面标题规则的标题", "digest": "40-70字摘要", '
@@ -347,14 +347,13 @@ def write_photo_post(*, topic: str, account: dict | None = None, count: int = 3,
 # 话题标签：收成一组，放最底部
 # --------------------------------------------------------------------------
 # 为什么需要这层后处理：提示词里写「按平台给标签」时，模型经常一次给出
-# 「公众号话题：…」和「头条/点评话题：…」两块，中间还夹着配图，读起来像两份稿子拼的。
+# 「公众号话题：…」和「点评话题：…」两块，中间还夹着配图，读起来像两份稿子拼的。
 # 光靠提示词约束不住（模型时好时坏），所以出口再兜一遍：合并去重 → 只留一行 → 挪到最底。
 _HASHTAG = re.compile(r"#([\u4e00-\u9fffA-Za-z0-9_]{1,20})")
 # 平台名 → 标签数量上限（跟 personas.PLATFORM_RULES 保持一致）
-TAG_COUNTS = {"wechat": (8, 10), "toutiao": (3, 5), "dianping": (3, 5)}
+TAG_COUNTS = {"wechat": (8, 10), "dianping": (3, 5)}
 _PLATFORM_WORDS = {
     "wechat": ("公众号", "微信"),
-    "toutiao": ("头条",),
     "dianping": ("点评", "大众点评"),
 }
 
@@ -478,7 +477,7 @@ def optimize_layout(markdown: str, account: dict | None = None) -> str:
     """只动 Markdown 结构（段落/小标题/加粗/清单），不动事实和语气。
 
     和 humanize 的区别：humanize 改的是**语言**（去 AI 腔），这个改的是**版式**。
-    用途：内容定稿后，按平台阅读节奏重排，比如把公众号长段拆成头条的短段。
+    用途：内容定稿后，按平台阅读节奏重排，比如把长段拆成更短的段落。
     """
     account = account or {}
     platform = account.get("platform") or "wechat"

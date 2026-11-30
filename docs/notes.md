@@ -1,5 +1,12 @@
 # 详细笔记（功能细节与踩坑记录）
 
+> **分支说明（`feat/no-toutiao-exe`）**
+> 这个分支移除了头条号模块：`app/toutiao.py`、`tools/toutiao_cli.py`、`tools/install_browser.py`、
+> Playwright 依赖、`/api/toutiao/*` 路由、`pipeline.push_toutiao`、以及前端全部扫码登录 UI。
+> 同时新增了 Windows exe 打包（`launcher.py` + `wxwb.spec` + `build_exe.bat`）。
+> 下文第十一章「多平台」、第十二章「头条 7050」以及所有提到头条号 / playwright 的段落，
+> 都是该模块存在期间的历史记录，**保留备查，不代表当前代码**。
+
 这篇把开发过程中所有细节和坑都记下来了，适合要改代码、或者被某个报错卡住时翻。
 正儿八经的上手看 [README](../README.md) 就行。
 

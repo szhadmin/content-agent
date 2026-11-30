@@ -166,7 +166,7 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
             "slot": "TEXT NOT NULL DEFAULT 'extra'",
             "images_meta": "TEXT NOT NULL DEFAULT '[]'",
             "stage": "TEXT NOT NULL DEFAULT ''",
-            # 头条草稿：投递结果单独存，别和公众号的 media_id 混
+            # 历史遗留：多平台时期的投递结果字段（当前只保留列，不再写入）
             "tt_url": "TEXT NOT NULL DEFAULT ''",
             "tt_at": "TEXT NOT NULL DEFAULT ''",
             "tt_state": "TEXT NOT NULL DEFAULT '{}'",

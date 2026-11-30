@@ -161,65 +161,9 @@ def caddy_patch(r: Remote) -> str:
     return "Caddy 已挂上 %s* → 127.0.0.1:%d（备份 %s）" % (PREFIX, PORT, backup)
 
 
-def cdn_is_fast(r: Remote) -> bool:
-    """官方 CDN 拉得动吗？拉不动就别让 playwright 慢慢磨。
-
-    实测：国内服务器 cdn.playwright.dev 只有 ~120KB/s，headless shell 126MB + chrome
-    199MB，半小时起步。镜像能到 12-15MB/s。下载地址问 playwright 自己要，别写死版本号。
-    """
-    py = f"{REMOTE_DIR}/venv/bin/python"
-    url = r.run(f"{py} -m playwright install --dry-run chromium 2>&1 "
-                "| grep -o 'https://cdn.playwright.dev/builds/cft/[^ ]*headless-shell[^ ]*' "
-                "| head -1", timeout=90, check=False).strip()
-    if not url:
-        return False
-    out = r.run(f'curl -s -L -m 10 -o /dev/null -w "%{{speed_download}}" -r 0-3000000 "{url}"',
-                timeout=30, check=False)
-    try:
-        speed = float(out.strip().splitlines()[-1])
-    except (ValueError, IndexError):
-        return False
-    print(f"      官方 CDN 实测 {speed / 1048576:.2f} MB/s")
-    return speed > 2 * 1048576          # 2MB/s 以上才值得等
-
-
-def ensure_playwright(r: Remote) -> str:
-    """装 playwright + chromium（头条草稿要用）。
-
-    幂等：能真的启动一次浏览器就直接跳过——这步要拉几百 MB，每次都重装没意义。
-    装在 venv 里，内核落在 /root/.cache/ms-playwright（systemd 单元没有 User=，
-    服务也是 root 跑，路径对得上）。
-    """
-    py = f"{REMOTE_DIR}/venv/bin/python"
-    chk = f"{py} {REMOTE_DIR}/tools/install_browser.py --check"
-    out = r.run(chk, timeout=120, check=False)
-    if "✅" in out:
-        return out.strip().splitlines()[-1]
-
-    out = r.run(f"{py} -m pip install -q playwright 2>&1 | tail -2", timeout=600, check=False)
-    print("      pip: " + (out.strip() or "ok"))
-
-    if cdn_is_fast(r):
-        r.run(f"timeout 900 {py} -m playwright install --with-deps chromium 2>&1 | tail -4",
-              timeout=960, check=False)
-        out = r.run(chk, timeout=120, check=False)
-        if "✅" in out:
-            return out.strip().splitlines()[-1]
-        print("      官方源没装上，改走国内镜像")
-
-    # 国内镜像：直接下 zip、解压到 playwright 的目录并写 INSTALLATION_COMPLETE
-    out = r.run(f"{py} {REMOTE_DIR}/tools/install_browser.py --deps 2>&1 | tail -14",
-                timeout=1200, check=False)
-    print("      " + (out.strip().replace("\n", "\n      ") or "ok"))
-    out = r.run(chk, timeout=120, check=False)
-    return out.strip().splitlines()[-1] if out.strip() else "⚠ playwright 状态未知"
-
-
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--skip-caddy", action="store_true")
-    ap.add_argument("--skip-playwright", action="store_true",
-                    help="不装/不检查 playwright 和 chromium（头条草稿要用）")
     ap.add_argument("--password", default="", help="工作台管理员密码，留空则随机生成")
     ap.add_argument("--reset-password", default="",
                     help="强制把管理员密码重置成这个值（忘记密码时用）")
@@ -241,11 +185,6 @@ def main() -> None:
         out = r.run(f"{REMOTE_DIR}/venv/bin/pip install -q fastapi uvicorn python-multipart 2>&1 | tail -3",
                     timeout=600, check=False)
         print("      " + (out.strip() or "ok"))
-
-        if args.skip_playwright:
-            print("      playwright 跳过（--skip-playwright），头条草稿会不可用")
-        else:
-            print("      " + ensure_playwright(r))
 
         print("[3/6] 依赖自检")
         probe = r.run(

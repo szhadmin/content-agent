@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (aigen, characters, checks, cover as cover_mod, db, images, imgsource,
-               render, topics, toutiao, writer)
+               render, topics, writer)
 from .settings import ARTICLE_DIR, PLATFORM_LABELS, UPLOAD_DIR
 from .wechat import WechatClient, WechatError, client_for
 
@@ -565,7 +565,7 @@ def run_generation(article_id: int, *, extra: str = "", humanize: bool = False,
             markdown = render.normalize_markdown(writer.humanize(markdown))
         except writer.LLMError as exc:
             log_append(article_id, f"去 AI 味失败（已跳过）：{exc}")
-    # 标签只留一组、放最底部（模型经常一次给「公众号话题」「头条话题」两块）
+    # 标签只留一组、放最底部（模型经常一次给「公众号话题」「点评话题」两块）
     markdown = writer.normalize_tags(markdown, acc.get("platform") or "wechat")
 
     title = data["title"] or topic_text
@@ -787,93 +787,6 @@ def verify_draft(client: WechatClient, media_id: str, expected_img: int = 0) -> 
     # class 会被微信异步规范化，只提示不判失败
     info.update({"ok": not problems, "problems": problems, "title": items[0].get("title", "")})
     return info
-
-
-# --------------------------------------------------------------------------
-# 头条草稿（浏览器驱动后台发文页，只存草稿）
-# --------------------------------------------------------------------------
-
-def _tt_guard(acc: dict[str, Any]) -> None:
-    """头条号的推送冷却闸。
-
-    2026-11-27 实测：一小时内连续推十几次之后，**所有**保存都开始返回 7050
-    （连纯文字、连几分钟前刚成功过的那篇也一样）。等一段时间再推就恢复。
-    所以这不是"内容有问题"，是这个号被短期限流了——继续硬推只会把窗口越拖越长。
-
-    默认两次投递至少间隔 3 分钟，可在设置里用 toutiao_min_gap（秒）调。
-    """
-    try:
-        gap = int(db.get_setting("toutiao_min_gap") or 180)
-    except (TypeError, ValueError):
-        gap = 180
-    if gap <= 0:
-        return
-    key = f"tt_last_push_{acc['id']}"
-    raw = db.get_setting(key) or ""
-    try:
-        last = float(raw)
-    except (TypeError, ValueError):
-        return
-    passed = time.time() - last
-    if passed < gap:
-        wait = int(gap - passed)
-        raise RuntimeError(
-            f"「{acc['name']}」刚推过一次头条草稿（{int(passed)} 秒前），还差 {wait} 秒。"
-            f"头条号短时间内连续存草稿会被判 7050，越推恢复越慢——等一下再点。")
-
-
-def _tt_mark_push(acc: dict[str, Any]) -> None:
-    db.set_setting(f"tt_last_push_{acc['id']}", str(time.time()))
-
-
-def push_toutiao(article_id: int) -> dict[str, Any]:
-    """把这篇稿子存进头条草稿箱。
-
-    和公众号那条链的根本区别：公众号有接口，头条只能开浏览器点。所以错误要原样
-    往上抛，尤其是 LoginRequired / ManualActionRequired —— 前端要靠它们提示怎么做。
-    """
-    art = get_article(article_id)
-    acc = get_account(art["account_id"])
-    if (acc.get("platform") or "wechat") != "toutiao":
-        raise WrongPlatform(
-            f"「{acc['name']}」不是头条号账号（属于"
-            f"{PLATFORM_LABELS.get(acc.get('platform') or 'wechat')}），头条草稿不能往它名下投")
-    if not (art.get("markdown") or "").strip():
-        raise RuntimeError("正文是空的，先在编辑器里写点东西")
-    _tt_guard(acc)
-    _tt_mark_push(acc)
-    log_append(article_id, f"头条草稿：开始投递到「{acc['name']}」")
-    try:
-        res = toutiao.create_draft(
-            art,
-            account_id=acc["id"],
-            account_name=acc["name"],
-            theme=account_theme(acc),
-            font_size=(db.get_setting("font_size") or "medium"),
-            log=lambda s: log_append(article_id, "头条 · " + s),
-        )
-    except (toutiao.LoginRequired, toutiao.ManualActionRequired) as exc:
-        # 没登录 / 要人工绑手机：都不是稿子的问题，别把 error 字段弄脏，只记日志
-        log_append(article_id, f"头条投递被挡：{exc}")
-        raise
-    except Exception as exc:  # noqa: BLE001
-        log_append(article_id, f"头条草稿失败：{exc}")
-        save_article(article_id, error=str(exc))
-        raise
-    save_article(
-        article_id,
-        tt_url=res.get("url") or "",
-        tt_at=db.now(),
-        tt_state={k: res.get(k) for k in
-                  ("title", "images", "images_failed", "skipped", "verify",
-                   "fallback_no_images", "note")},
-        error="",
-    )
-    if res.get("fallback_no_images"):
-        log_append(article_id, f"头条草稿已保存（纯文字版）：{res.get('note') or ''}")
-    else:
-        log_append(article_id, f"头条草稿已保存：图片 {res.get('images', 0)} 张进正文")
-    return res
 
 
 # --------------------------------------------------------------------------

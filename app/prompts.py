@@ -185,9 +185,6 @@ LAYOUT_PROMPT = """你是一位{platform_label}的排版编辑。下面这篇稿
 # 给标题/正文生成时用的「平台差异说明」从 personas.PLATFORM_RULES 来，
 # 这里只留一份标题生成的平台适配，避免 writer.py 里硬编码公众号规则。
 def title_rule_for(platform: str | None) -> str:
-    if platform == "toutiao":
-        return ("标题上限 30 字，可以更直给、信息前置，不必套用「反问+结论 ≤15 字」；"
-                "不要用「震惊」「必看」「重磅」。")
     if platform == "dianping":
         return "标题口语化、像朋友推荐，15 字以内，可以带具体店名/地名。"
     return ("固定「反问 + 结论」句式：前半句带问号，后半句给结论或立场，合计 ≤15 字；"

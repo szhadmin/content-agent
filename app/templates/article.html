@@ -16,8 +16,6 @@
     <button id="btn-rerender" type="button">刷新预览</button>
     {% if platform == 'wechat' %}
     <button class="primary" id="btn-push" type="button">存入草稿箱</button>
-    {% elif platform == 'toutiao' %}
-    <button class="primary" id="btn-tt-draft" type="button" title="浏览器驱动头条后台，只存草稿">存到头条草稿</button>
     {% endif %}
   </div>
 </div>
@@ -131,41 +129,6 @@
       <h2 style="margin-bottom:10px">操作日志</h2>
       <pre id="log" class="logbox">{{ article.log or '（暂无）' }}</pre>
     </div>
-
-    {% if platform == 'toutiao' %}
-    <div class="card tight">
-      <h2 style="margin-bottom:10px">头条号草稿</h2>
-      <div class="alert err" id="tt-alert" style="display:none;margin-bottom:10px;white-space:pre-wrap;font-size:12.5px"></div>
-      <p class="note" style="margin:0 0 10px" id="tt-status">
-        {%- if tt_status and tt_status.logged_in -%}已登录（{{ tt_status.saved_at }} 存的）
-        {%- elif tt_status and tt_status.expired -%}登录态过期了，重新扫一下码
-        {%- else -%}还没登录头条号{%- endif -%}
-      </p>
-      <div id="tt-login" style="display:{{ '' if not (tt_status and tt_status.logged_in) else 'none' }}">
-        <div class="alert warn" style="font-size:12.5px;margin-bottom:10px">
-          用<b>今日头条 App</b> 扫码登录「{{ account.name }}」。登录态只存本机
-          （data/toutiao_state_{{ account.id }}.json），头条那边不掉线。
-        </div>
-        <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start">
-          <img id="tt-qr" alt="头条登录二维码"
-               style="width:200px;height:200px;border:1px solid var(--line);border-radius:8px;background:#fff" />
-          <div style="flex:1;min-width:180px">
-            <p class="note" id="tt-login-msg" style="margin:0 0 8px">点「扫码登录」生成二维码，每 3 秒自动刷新</p>
-            <div class="btnrow">
-              <button id="btn-tt-login" type="button" class="mini">扫码登录</button>
-              <button id="btn-tt-cancel" type="button" class="mini">取消</button>
-              <button id="btn-tt-logout" type="button" class="mini">忘掉登录态</button>
-            </div>
-          </div>
-        </div>
-      </div>
-      <p class="note" style="margin:10px 0 0" id="tt-last"></p>
-      <p class="note" style="margin:6px 0 0">
-        只写草稿，代码里没有点「发布」的路径。标题超 30 字会被截断；正文图能进几张进几张，
-        没进去的会写进日志，草稿可以事后人工补。头条号新号可能要先去绑手机号才能发东西。
-      </p>
-    </div>
-    {% endif %}
 
     {% if platform == 'wechat' %}
     <div class="card tight">
@@ -754,130 +717,6 @@ on('#btn-push', 'click', async (e) => {
   } finally { busy(btn, false); }
 });
 
-/* ---------------- 头条号草稿 ---------------- */
-let ttTimer = null;
-
-function ttPollStop() {
-  if (ttTimer) { clearInterval(ttTimer); ttTimer = null; }
-}
-
-function renderTt(t) {
-  const line = $('#tt-status'), box = $('#tt-login'), msg = $('#tt-login-msg'), qr = $('#tt-qr');
-  if (!line || !box) return;                 // 非头条稿件没有这块，直接别管
-  if (!t) { line.textContent = '头条登录态查不到'; return; }
-  if (!t.installed) {
-    line.textContent = '⚠ ' + (t.dep_error || '服务器没装 playwright');
-    box.style.display = 'none';
-    return;
-  }
-  const lg = t.login || {};
-  const scanning = lg.state === 'starting' || lg.state === 'waiting';
-  let s;
-  if (t.logged_in) {
-    s = '✅ 已登录' + (t.saved_at ? '（' + t.saved_at + ' 存的）' : '')
-      + (t.expires_at ? '，有效期到 ' + t.expires_at : '（会话级 Cookie，重启浏览器可能失效）');
-  } else if (t.expired) {
-    s = '⚠ 登录态过期了，重新扫一下码';
-  } else {
-    s = '还没登录头条号';
-  }
-  if (scanning) s += ' · ' + (lg.message || '等扫码') + '（' + (lg.elapsed || 0) + 's）';
-  else if (lg.state === 'timeout' || lg.state === 'error') s += ' · ' + (lg.message || lg.state);
-  line.textContent = s;
-
-  box.style.display = (scanning || !t.logged_in) ? '' : 'none';
-  msg.textContent = lg.message || '点「扫码登录」生成二维码，每 3 秒自动刷新';
-  if (t.qr) {
-    qr.src = P + t.qr;
-    qr.style.visibility = 'visible';
-  } else {
-    qr.style.visibility = 'hidden';
-  }
-}
-
-async function ttRefresh() {
-  try {
-    const r = await api(`/api/toutiao/status?account_id=${ACC_ID}`, undefined, 'GET');
-    renderTt(r.toutiao);
-    return r.toutiao;
-  } catch (err) {
-    const line = $('#tt-status');
-    if (line) line.textContent = '头条登录态查不到：' + err.message;
-    return null;
-  }
-}
-
-function ttPollStart() {
-  ttPollStop();
-  ttTimer = setInterval(async () => {
-    const t = await ttRefresh();
-    if (!t) { ttPollStop(); return; }
-    const st = (t.login || {}).state;
-    if (t.logged_in) { ttPollStop(); toast('头条登录成功', 'ok'); }
-    else if (['ok', 'timeout', 'error', 'cancelled'].includes(st)) ttPollStop();
-  }, 3000);
-}
-
-on('#btn-tt-draft', 'click', async (e) => {
-  const btn = e.currentTarget;
-  busy(btn, true, '投递中…');
-  try {
-    await save(true);
-    const r = await api(`/api/article/${AID}/toutiao_draft`, {});
-    applyState(r.state);
-    const res = r.result || {};
-    const v = res.verify || {};
-    toast('已存进头条草稿箱' + (res.images ? `（${res.images} 张图进正文）` : ''), 'ok');
-    if ((res.images_failed || 0) > 0) {
-      toast(`有 ${res.images_failed} 张图没进正文，草稿里回头补`, 'warn');
-    }
-    ttRefresh();
-  } catch (err) {
-    toast(err.message, 'err');
-    // 头条常见的两种「不是报错、是要人去处理」：没登录、要绑手机号。
-    // 后端都会把原因写在 error 里，这里直接顶到卡片上，别只弹一个 2.6 秒就消失的 toast。
-    const box = $('#tt-alert');
-    if (box) { box.textContent = err.message; box.style.display = ''; }
-    const t = await ttRefresh();
-    if (t && !t.logged_in && $('#tt-login')) $('#tt-login').style.display = '';
-    try { const s = await api(`/api/article/${AID}/state`, undefined, 'GET'); applyState(s.state); } catch (e2) {}
-  } finally { busy(btn, false); }
-});
-
-on('#btn-tt-login', 'click', async (e) => {
-  const btn = e.currentTarget;
-  busy(btn, true, '打开中…');
-  try {
-    await api('/api/toutiao/login', { account_id: ACC_ID });
-    await ttRefresh();
-    ttPollStart();
-  } catch (err) {
-    toast(err.message, 'err');
-  } finally { busy(btn, false); }
-});
-
-on('#btn-tt-cancel', 'click', async () => {
-  ttPollStop();
-  try {
-    await api('/api/toutiao/login/cancel', {});
-    await ttRefresh();
-  } catch (err) { toast(err.message, 'err'); }
-});
-
-on('#btn-tt-logout', 'click', async () => {
-  if (!confirm('忘掉本机保存的头条登录态？（头条账号本身不受影响）')) return;
-  ttPollStop();
-  try {
-    const r = await api('/api/toutiao/logout', { account_id: ACC_ID });
-    renderTt(r.toutiao);
-    toast('已清除本机登录态', 'ok');
-  } catch (err) { toast(err.message, 'err'); }
-});
-
-if (PLATFORM === 'toutiao') {                 // 头条稿件才查登录态，别的平台别发无谓请求
-  if ({{ (article.tt_at or '')|tojson }}) {
-    $('#tt-last').textContent = '上次存头条草稿：' + {{ (article.tt_at or '')|tojson }};
-  }
   ttRefresh();
 }
 
@@ -919,7 +758,7 @@ $('#btn-del-article').addEventListener('click', async () => {
 /* ---------------- 生成中模式：锁编辑 + 实时进度 ---------------- */
 const EDITABLE = [
   '#f-title', '#f-digest', '#f-author', '#f-markdown', '#img-want',
-  '#btn-save', '#btn-rerender', '#btn-push', '#btn-tt-draft', '#btn-titles', '#btn-humanize',
+  '#btn-save', '#btn-rerender', '#btn-push', '#btn-titles', '#btn-humanize',
   '#btn-layout',
   '#btn-regen', '#btn-fetch-imgs', '#btn-cover', '#btn-publish', '#btn-del-draft',
   '#btn-del-article', '#file-img', '#btn-url-img', '#pub-confirm',
