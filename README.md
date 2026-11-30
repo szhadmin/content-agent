@@ -177,8 +177,22 @@ python -m PyInstaller --noconfirm --clean wxwb.spec
 | 首次密码 | 启动时会打印随机密码；想让 exe 用固定密码，先在系统里设 `WXWB_ADMIN_PASSWORD` |
 | 中文字体 | 用系统的微软雅黑（`C:\Windows\Fonts\msyhbd.ttc`），Windows 上有 |
 
-> 如果双击报 `Could not create temporary directory!`（单文件版解压失败，多见于装了管控软件的公司电脑），
-> 改用 `build_exe.bat dir` 的目录版——它不往 `%TEMP%` 解压。
+单文件版启动时会把自身解压到 **exe 同目录下的 `_wxwb_runtime`**，不走系统 `%TEMP%`
+（有些机器 TEMP 被重定向、或装了管控软件，往 TEMP 建目录会被拦，表现为双击一闪就退、
+报 `Could not create temporary directory!`）。要求这个目录**能删子目录**——每次启动都要
+清掉上次的残留再重新解压。因此：
+
+- **exe 要放在普通可写目录**：桌面、D 盘、U 盘都行
+- 放 `C:\Program Files` 会因为没写权限起不来
+- 放**装了"禁止删除子目录"权限的受管目录**（部分企业工作区、本仓库的工作目录就是）
+  会报「拒绝访问」，第二次启动才暴露
+- 退出后 `_wxwb_runtime` 自动清掉；异常退出（强杀进程）会留残留，手动删即可
+
+**目录版没有任何解压动作，不受上面这些限制**，任何目录都能跑：
+
+```bash
+build_exe.bat dir     # → dist\wxwb\wxwb.exe（连同 _internal 文件夹一起用）
+```
 
 ---
 

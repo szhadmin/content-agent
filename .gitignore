@@ -37,3 +37,6 @@ build/
 build_dir/
 dist/
 dist_dir/
+_wxwb_runtime/
+run*.out
+run*.err

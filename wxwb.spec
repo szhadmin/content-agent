@@ -87,7 +87,16 @@ else:
         strip=False,
         upx=False,
         upx_exclude=[],
-        runtime_tmpdir=None,
+        # 关键：单文件版默认解压到 %TEMP%，很多机器（装了管控软件/沙箱、
+        # 或 TEMP 被重定向到不可执行目录）会在这一步失败，报
+        # "Could not create temporary directory!"。改成 exe 同目录下的
+        # 子文件夹，只要 exe 放在可写位置（桌面、D 盘）就能跑。
+        #
+        # 注意：这个目录必须「能删子目录」——每次启动都要清掉上次的残留。
+        # 放进带 Everyone:DeleteSubdirectoriesAndFiles=Deny 的受管目录时，
+        # 第一次能起、第二次报「拒绝访问」。那种情况改用 WXWB_ONEDIR=1 的
+        # 目录版（不解压，不受限制）。
+        runtime_tmpdir="_wxwb_runtime",
         console=True,       # 保留控制台：首次启动的管理员密码要打在窗口里
         disable_windowed_traceback=False,
         argv_emulation=False,
