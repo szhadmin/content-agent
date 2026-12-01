@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import aigen, characters, checks, cover as cover_mod, db, images, personas, photo, pipeline, render, scheduler, security, topics, writer
+from . import aigen, characters, checks, cover as cover_mod, db, images, personas, photo, pipeline, render, scheduler, security, topic_score, topics, writer
 from .prompts import DEFAULT_STYLE_PROMPT
 from .settings import (
     APP_NAME,
@@ -46,6 +46,11 @@ def seed_defaults() -> None:
         db.set_setting("font_size", "medium")
     if db.get_setting("llm") is None:
         db.set_setting("llm", DEFAULT_LLM)
+    # 正文字数：写作提示词、自检、超长压缩统一吃这两个值（设置页可改）
+    if db.get_setting("word_min") is None:
+        db.set_setting("word_min", 500)
+    if db.get_setting("word_max") is None:
+        db.set_setting("word_max", 800)
 
 
 @asynccontextmanager
@@ -327,15 +332,25 @@ async def api_topics_pick(request: Request):
     items = topics.candidates(limit)
     if not items:
         return fail("没抓到候选")
+    # 五维争议打分（weibo-hot-topic-scoring）：先出决策卡，再决定选哪条
     try:
-        data = await asyncio.to_thread(
-            writer.pick_topic, items, acc.get("author") or "",
-            topics.already_written_titles(14),
-            topics.candidates_text(items), account=acc)
-    except writer.LLMError as exc:
-        return fail(str(exc))
-    item = data.get("item")
-    return ok(selection=data, item=item, candidates=items,
+        scored = await asyncio.to_thread(
+            topic_score.pick, items,
+            slot=body.get("slot") or "auto",
+            source_line=f"weibo 主榜 {len(items)} 条")
+    except Exception as exc:  # noqa: BLE001
+        log.exception("选题打分失败")
+        return fail(f"选题打分失败：{exc}")
+    item = scored.get("item")
+    selection = {
+        "reason": scored.get("decision_reason") or "",
+        "score": scored.get("total") or 0,
+        "grade": scored.get("grade") or "—",
+        "axis": scored.get("axis") or "",
+    }
+    return ok(selection=selection, item=item, card=scored.get("card") or "",
+              ranked=scored.get("ranked") or [], excluded=scored.get("excluded") or [],
+              candidates=items,
               text=topics.candidates_text(items),
               counts=topics.category_counts(items),
               categories=list(topics.CATEGORIES),
@@ -1120,6 +1135,8 @@ async def settings_page(request: Request):
         theme=db.get_setting("theme") or "default",
         font_size=db.get_setting("font_size") or "medium",
         cover_max_chars=db.get_setting("cover_max_chars") or 10,
+        word_min=db.get_setting("word_min") or 500,
+        word_max=db.get_setting("word_max") or 800,
         images_per_article=db.get_setting("images_per_article") or 4,
         max_data_images=db.get_setting("max_data_images", 1),
         image_rank_by_model=db.get_setting("image_rank_by_model", True),
@@ -1172,6 +1189,17 @@ async def api_settings_save(request: Request):
                 "images_per_article", "image_rank_by_model", "max_data_images"):
         if key in body:
             db.set_setting(key, body[key])
+    # 正文字数：单独处理，得是数字且上限不小于下限
+    if "word_min" in body or "word_max" in body:
+        try:
+            lo = int(body.get("word_min") or db.get_setting("word_min") or 500)
+            hi = int(body.get("word_max") or db.get_setting("word_max") or 800)
+        except (TypeError, ValueError):
+            return fail("正文字数要填数字")
+        lo = max(100, min(lo, 20000))
+        hi = max(lo + 50, min(hi, 20000))
+        db.set_setting("word_min", lo)
+        db.set_setting("word_max", hi)
     if "photo_style" in body:
         # 只接受 photo.STYLES 里有的 id，别把脏值写进库（提示词会直接用它）
         sid = str(body.get("photo_style") or "").strip()

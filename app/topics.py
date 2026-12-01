@@ -300,9 +300,13 @@ def fetch_weibo(limit: int = 50) -> list[dict[str, Any]]:
         for idx, it in enumerate(realtime[:limit]):
             items.append({
                 "rank": it.get("realpos") or (idx + 1),
+                # num 可能缺失，退回 raw_hot（技能踩坑清单第 2 条）
+                "num": int(it.get("num") or it.get("raw_hot") or 0),
                 "word": (it.get("word") or "").strip(),
-                "num": int(it.get("num") or 0),
                 "label": it.get("label_name") or "",
+                "is_new": 1 if it.get("is_new") else 0,
+                "is_ad": 1 if it.get("is_ad") else 0,
+                "word_scheme": it.get("word_scheme") or "",
                 "note": it.get("note") or "",
                 "source": "weibo",
             })
@@ -320,9 +324,12 @@ def fetch_weibo(limit: int = 50) -> list[dict[str, Any]]:
             for idx, it in enumerate(band[:limit]):
                 items.append({
                     "rank": idx + 1,
+                    "num": int(it.get("num") or it.get("raw_hot") or 0),
                     "word": (it.get("word") or "").strip(),
-                    "num": int(it.get("num") or 0),
                     "label": it.get("label_name") or "",
+                    "is_new": 1 if it.get("is_new") else 0,
+                    "is_ad": 1 if it.get("is_ad") else 0,
+                    "word_scheme": it.get("word_scheme") or "",
                     "note": "",
                     "source": "weibo_band",
                 })
@@ -391,7 +398,8 @@ def already_written_titles(days: int = 14) -> list[str]:
 def remember(day: str, slot: str, title: str, *, source: str = "weibo",
              rank: int | None = None, heat: int | None = None,
              keywords: list[str] | None = None, note: str = "",
-             article_id: int | None = None) -> int:
+             article_id: int | None = None, score: int = 0, axis: str = "",
+             decision_reason: str = "") -> int:
     existing = db.query_one(
         "SELECT id FROM topics WHERE day=? AND slot=? AND title=?", (day, slot, title)
     )
@@ -402,6 +410,9 @@ def remember(day: str, slot: str, title: str, *, source: str = "weibo",
         "weibo_rank": rank, "weibo_heat": heat,
         "keywords": json.dumps(keywords or [], ensure_ascii=False),
         "note": note, "article_id": article_id, "created_at": db.now(),
+        # 选题打分（老库通过 _ensure_columns 补列，读的时候别强校验）
+        "score": int(score or 0), "axis": axis or "",
+        "decision_reason": decision_reason or "",
     })
 
 

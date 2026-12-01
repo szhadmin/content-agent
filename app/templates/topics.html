@@ -208,22 +208,29 @@ $('#btn-pick').addEventListener('click', async (e) => {
     activeCat = '全部';
     renderTabs(); render();
     const s = r.selection || {};
+    const card = r.card || '';
+    const cardHtml = card
+      ? `<details style="margin-top:8px"><summary style="cursor:pointer;font-size:12.5px">决策卡（五维打分依据）</summary>
+         <pre class="logbox" style="margin-top:6px;font-size:12px;white-space:pre-wrap">${esc(card)}</pre></details>`
+      : '';
     if (r.item) {
       $('#pick-result').innerHTML = `<div class="alert ok" style="font-size:13px">
-        <b>模型推荐：${esc(r.item.word)}</b>
+        <b>推荐：${esc(r.item.word)}</b>
         <span class="badge blue">${esc(r.item.category || '')}</span>
+        <span class="badge ${s.grade === 'S' ? 'green' : ''}">${esc(s.grade || '')} ${s.score || 0} 分</span>
         （热度 ${heatText(r.item.num)} / 第 ${r.item.rank} 名）<br>
-        <span class="note">为什么：${esc(s.reason || '')}</span><br>
+        <span class="note">争议实况：${esc(s.reason || '')}</span><br>
         <span class="note">轴心：${esc(s.axis || '')}</span>
         ${s.fit ? `<br><span class="note">领域贴合：${esc(s.fit)}</span>` : ''}
         <div style="margin-top:8px"><button class="primary" id="btn-use-pick" type="button">就用这条开写</button></div>
+        ${cardHtml}
       </div>`;
       $('#btn-use-pick').addEventListener('click', () => write(r.item));
       toast('已推荐：' + r.item.word, 'ok');
     } else {
       $('#pick-result').innerHTML = `<div class="alert warn" style="font-size:13px">
-        模型认为这批热搜里没有适合本号的选题：${esc(s.reason || '')}<br>
-        <span class="note">可以自己从下面挑一条，或换个号再试。</span></div>`;
+        这批热搜没有过线的选题（全部低于 55 分或命中硬排除）：${esc(s.reason || '')}<br>
+        <span class="note">可以自己从下面挑一条，或换个号再试。</span>${cardHtml}</div>`;
     }
   } catch (err) { toast(err.message, 'err'); }
   finally { busy(btn, false); }

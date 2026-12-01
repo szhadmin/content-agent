@@ -202,9 +202,12 @@ def _to_markdown(data: dict[str, Any]) -> str:
 
 def generate_article(*, topic: str, author: str, extra: str = "",
                      digest_hint: str = "", account: dict | None = None) -> dict[str, Any]:
-    from .checks import cjk_count
+    from .checks import cjk_count, word_range
 
-    system = style_prompt(author, account)
+    # 字数由设置页控制，写作提示词 / 自检 / 超长压缩吃同一个值
+    min_w, max_w = word_range()
+    hard_cap = max(max_w + 100, int(max_w * 1.15))
+    system = style_prompt(author, account).replace("500-800", f"{min_w}-{max_w}")
     platform = (account or {}).get("platform") or "wechat"
     user = [f"今天的选题：{topic}"]
     if digest_hint:
@@ -216,7 +219,7 @@ def generate_article(*, topic: str, author: str, extra: str = "",
     tag_lo, tag_hi = TAG_COUNTS.get(platform, TAG_COUNTS["wechat"])
     user.append(
         "硬性要求：\n"
-        "1. 纯正文控制在 500-800 汉字之间，超过 900 字这篇就作废。\n"
+        f"1. 纯正文控制在 {min_w}-{max_w} 汉字之间，超过 {hard_cap} 字这篇就作废。\n"
         "2. 正文里必须有 5-8 处 **加粗**（标在关键判断句上），1-2 个 ## 小标题，小标题不要带「一、二、三」序号。\n"
         f"3. 结尾留一句具体的互动提问；然后**空一行，在全文最后单独一行**给 {tag_lo}-{tag_hi} 个 #话题标签。\n"
         "   **只给这一组，不要再按平台分成「公众号话题」「点评话题」两块，也不要写平台名**——\n"
@@ -237,11 +240,11 @@ def generate_article(*, topic: str, author: str, extra: str = "",
     if not markdown:
         raise LLMError("模型没有返回正文（可以再点一次生成）")
 
-    # 超长就压一次。规范和实测都说明破 1000 字完读率会掉。
+    # 超长就压一次。目标和上限都跟着设置走，别写死 1100。
     words = cjk_count(markdown)
-    if words > 1100:
+    if words > int(max_w * 1.35):
         try:
-            markdown = compress(markdown, keep=int(words * 0.6))
+            markdown = compress(markdown, keep=max(int(max_w * 0.95), min_w))
             words = cjk_count(markdown)
         except LLMError:
             pass

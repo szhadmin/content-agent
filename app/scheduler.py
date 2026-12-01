@@ -10,7 +10,7 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from . import pipeline, topics, writer
+from . import pipeline, topic_score, topics
 
 log = logging.getLogger("scheduler")
 
@@ -62,35 +62,33 @@ def run_schedule(schedule: dict[str, Any]) -> dict[str, Any]:
             db.update("schedules", sid, {"last_run": db.now()})
             return {"skipped": True, "reason": msg}
 
-        # 1. 选题
+        # 1. 选题：五维争议打分（weibo-hot-topic-scoring 技能）
+        #    不再让模型「凭感觉挑一条」，而是先出决策卡再决定写不写
         cands = topics.candidates(25)
         if not cands:
             raise RuntimeError("热搜抓取失败，三级降级都没有拿到候选")
-        picked = None
-        selection = ""
-        try:
-            data = writer.pick_topic(
-                cands,
-                author="",
-                recent_lines=topics.already_written_titles(14),
-                candidates_txt=topics.candidates_text(cands),
-            )
-            picked = data.get("item")
-            selection = data.get("reason") or ""
-        except writer.LLMError as exc:
-            log.warning("LLM 选题失败，退回热度第一：%s", exc)
+        scored = topic_score.pick(cands, slot=schedule["slot"],
+                                  source_line=f"weibo 主榜 {len(cands)} 条")
+        picked = scored["item"]
+        card = scored["card"]
+        db.update("jobs", job_id, {"log": card})
         if picked is None:
-            usable = [c for c in cands if c["usable"]]
-            picked = usable[0] if usable else None
-        if picked is None:
-            raise RuntimeError("没有可用候选（全部被硬性排除）")
+            raise RuntimeError(
+                "今日没有过线的可写热点（全部低于 55 分或命中了硬排除），"
+                "完整决策卡见本任务日志")
+        selection = scored.get("decision_reason") or ""
 
         topic_id = topics.remember(
             day, schedule["slot"], picked["word"], source="weibo",
             rank=picked.get("rank"), heat=picked.get("num"),
-            note=selection,
+            note=card,
+            score=int(picked.get("total") or 0),
+            axis=scored.get("axis") or "",
+            decision_reason=selection,
         )
-        db.update("jobs", job_id, {"log": f"选题：{picked['word']}（{selection}）"})
+        db.update("jobs", job_id,
+                  {"log": f"选题：{picked['word']}（{scored['total']} 分 [{scored['grade']}]，"
+                          f"轴心 {scored.get('axis') or '待定'}）"})
 
         # 2. 建文章 + 生成
         article_id = pipeline.create_article(

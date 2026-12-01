@@ -85,15 +85,39 @@ def parse_tags(markdown: str) -> list[str]:
     return tags
 
 
+def word_range() -> tuple[int, int]:
+    """正文字数区间，来自设置页（word_min / word_max）。
+
+    这样「控制字数」是全局一个开关：写作提示词、自检、超长压缩三处都吃同一个值，
+    不会出现提示词要 1200 字、自检却按 1000 报超标的打架情况。
+    """
+    try:
+        from . import db
+
+        lo = int(db.get_setting("word_min") or 500)
+        hi = int(db.get_setting("word_max") or 800)
+    except Exception:  # noqa: BLE001 - 读不到设置就退回默认，别把生成拦死
+        return 500, 800
+    lo = max(100, min(lo, 20000))
+    hi = max(lo + 50, min(hi, 20000))
+    return lo, hi
+
+
 def run_checks(title: str, digest: str, markdown: str,
                keywords: list[str] | None = None,
-               min_words: int = 500, max_words: int = 1000,
+               min_words: int | None = None, max_words: int | None = None,
                photo_mode: bool = False) -> dict[str, Any]:
     """返回结构化体检结果。warnings 是提醒，blockers 是必须处理。
+
+    min_words / max_words 不传就吃「设置 → 正文字数」的全局值。
 
     photo_mode=True 用于「人物日常」这类以图为主的稿子：反问标题、小标题、5-8 处加粗
     都是长文那套规范，套在几句口语上只会互相打架，所以整段跳过。
     """
+    if min_words is None or max_words is None:
+        lo, hi = word_range()
+        min_words = lo if min_words is None else min_words
+        max_words = hi if max_words is None else max_words
     keywords = keywords or []
     words = cjk_count(markdown)
     stats = structure_stats(markdown)

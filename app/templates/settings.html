@@ -52,6 +52,12 @@
     <label class="f"><span>封面标题最多几个字</span>
       <input type="number" id="s-covchars" min="4" max="20" value="{{ cover_max_chars }}" />
     </label>
+    <label class="f"><span>正文字数下限（汉字）</span>
+      <input type="number" id="s-wmin" min="100" max="20000" step="50" value="{{ word_min }}" />
+    </label>
+    <label class="f"><span>正文字数上限（汉字）</span>
+      <input type="number" id="s-wmax" min="100" max="20000" step="50" value="{{ word_max }}" />
+    </label>
     <label class="f"><span>每篇正文配几张图（账号没单独设置时用这个）</span>
       <input type="number" id="s-imgcount" min="0" max="8" value="{{ images_per_article }}" />
     </label>
@@ -207,6 +213,8 @@ $('#btn-save-style').addEventListener('click', async (e) => {
       cover_max_chars: parseInt($('#s-covchars').value, 10) || 10,
       images_per_article: parseInt($('#s-imgcount').value, 10) || 0,
       max_data_images: parseInt($('#s-maxdata').value, 10) || 0,
+      word_min: parseInt($('#s-wmin').value, 10) || 500,
+      word_max: parseInt($('#s-wmax').value, 10) || 800,
     });
     toast('已保存', 'ok');
   } catch (err) { toast(err.message, 'err'); }

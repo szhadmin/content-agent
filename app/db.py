@@ -177,6 +177,13 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
             "push_draft": "INTEGER NOT NULL DEFAULT 1",
             "platform": "TEXT NOT NULL DEFAULT 'wechat'",
         },
+        # 热搜选题打分（weibo-hot-topic-scoring）：老记录没有这三列，
+        # 读取时不能做强制校验，只在新写入时带上
+        "topics": {
+            "score": "INTEGER NOT NULL DEFAULT 0",
+            "axis": "TEXT NOT NULL DEFAULT ''",
+            "decision_reason": "TEXT NOT NULL DEFAULT ''",
+        },
         # 每个账号自己的人设、写作规范、排版主题、配图数量、选题领域、平台
         "accounts": {
             "persona": "TEXT NOT NULL DEFAULT ''",
