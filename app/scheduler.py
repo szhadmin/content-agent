@@ -128,8 +128,9 @@ def run_schedule(schedule: dict[str, Any]) -> dict[str, Any]:
         card = scored["card"]
         db.update("jobs", job_id, {"log": card})
         if picked is None:
+            # 只有「全部候选都被硬排除」才会走到这儿——分低不算，分低就降级硬写
             raise RuntimeError(
-                "今日没有过线的可写热点（全部低于 55 分或命中了硬排除），"
+                "全部候选都命中了硬排除（涉政/案件/通稿/广告等），今天确实没有可写的题；"
                 "完整决策卡见本任务日志")
         selection = scored.get("decision_reason") or ""
 
@@ -142,7 +143,8 @@ def run_schedule(schedule: dict[str, Any]) -> dict[str, Any]:
             decision_reason=selection,
         )
         db.update("jobs", job_id,
-                  {"log": f"选题：{picked['word']}（{scored['total']} 分 [{scored['grade']}]，"
+                  {"log": f"选题：{picked['word']}（{scored['total']} 分 [{scored['grade']}]"
+                          f"{'，弱热点日降级' if scored.get('weak_day') else ''}，"
                           f"轴心 {scored.get('axis') or '待定'}）"})
 
         # 2. 建文章 + 生成

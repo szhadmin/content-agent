@@ -502,13 +502,16 @@ def grade_of(total: int) -> str:
 
 def decision_card(ranked: list[dict[str, Any]], excluded: list[dict[str, str]],
                   picked: dict[str, Any] | None, *, slot: str = "auto",
-                  source_line: str = "", probed: bool = False) -> str:
+                  source_line: str = "", probed: bool = False,
+                  degraded: str = "") -> str:
     """技能第七节的决策卡，原样写进 jobs.log / topics.note 方便事后复盘。"""
     now = datetime.now()
     head = [f"SLOT: {slot} | {now.strftime('%Y-%m-%d')}",
             f"榜单源: {source_line or 'weibo'} | 抓取 {now.strftime('%H:%M')}",
             f"入评 {len(ranked)} 条 / 硬排除 {len(excluded)} 条"
             + ("" if probed else "（未做话题页实测，C 上限 18）")]
+    if degraded:
+        head.append(f"降级说明: {degraded}")
     body: list[str] = []
     for i, it in enumerate(ranked[:5], 1):
         d = it["dims"]
@@ -530,16 +533,38 @@ def decision_card(ranked: list[dict[str, Any]], excluded: list[dict[str, str]],
 
 def pick(items: list[dict[str, Any]], *, slot: str = "auto", use_llm: bool = True,
          probed: bool = False, source_line: str = "") -> dict[str, Any]:
-    """主入口：打分 → 排序 → 取第一条过线的。
+    """主入口：打分 → 排序 → 取一条。
 
-    低于 55 一律不写（技能：不许为了凑数把 <50 的题写出来）。
+    选题取舍原则（宁可出稿，不许空档）：优中选优，差中选优。
+      1. 先挑过 55 分的（B 档及以上）
+      2. 没有就把线降到 50，取最高分那条
+      3. 还不到 50，直接取全榜最高分硬写，标注「弱热点日」
+      4. 只有当**全部候选都被硬排除**（一条入评的都没有）时才不写——
+         那种情况是真的没得写，不是分低
     """
     save_snapshot(items)
     result = score_all(items, use_llm=use_llm, probed=probed)
     ranked = result["ranked"]
-    picked = next((x for x in ranked if x["total"] >= GRADE_B), None)
+
+    picked: dict[str, Any] | None = None
+    degraded = ""
+    if ranked:
+        picked = next((x for x in ranked if x["total"] >= GRADE_B), None)
+        if picked is None:
+            picked = next((x for x in ranked if x["total"] >= 50), None)
+            if picked is not None:
+                degraded = f"无候选过 {GRADE_B} 分，已降到 50 分线取最高分"
+            else:
+                picked = ranked[0]          # 差中选优：全榜最高分也要写
+                degraded = "弱热点日：全场无候选到 50 分，取最高分硬写（按技能第十节 L1 降级）"
+
     card = decision_card(ranked, result["excluded"], picked, slot=slot,
-                         source_line=source_line, probed=probed)
+                         source_line=source_line, probed=probed, degraded=degraded)
+    if picked is None:
+        reason = "全部候选都命中了硬排除（涉政/案件/通稿/广告等），确实没有可写的题"
+    else:
+        reason = (picked.get("why", {}).get("C")
+                  or ("弱热点日：无高分题，取相对最优" if degraded else ""))
     return {
         "item": picked,
         "ranked": ranked,
@@ -548,5 +573,7 @@ def pick(items: list[dict[str, Any]], *, slot: str = "auto", use_llm: bool = Tru
         "total": picked["total"] if picked else 0,
         "grade": picked["grade"] if picked else "—",
         "axis": (picked or {}).get("axis") or "",
-        "decision_reason": (picked or {}).get("why", {}).get("C") or "",
+        "degraded": degraded,
+        "weak_day": bool(degraded),
+        "decision_reason": reason,
     }
