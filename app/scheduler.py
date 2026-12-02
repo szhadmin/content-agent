@@ -16,6 +16,51 @@ log = logging.getLogger("scheduler")
 
 _running: set[int] = set()
 
+# 生成卡住多久算失败（分钟）。生图/模型偶尔会挂死：连接不断但不返回，
+# 线程就卡在那儿，文章永远停在 generating，用户看到的就是「生成不了」。
+STALE_GEN_MINUTES = 12
+
+
+def reap_stale_articles(minutes: int | None = None) -> list[int]:
+    """把「生成中」但长时间没有进展的稿子标成失败。
+
+    启动时 lifespan 里那次清理只管重启前留下的；进程不重启就没人管，
+    所以这里放进定时器，每 30 秒扫一次。
+    """
+    from . import db
+
+    try:
+        raw = (minutes if minutes is not None
+               else (db.get_setting("stale_gen_minutes") or STALE_GEN_MINUTES))
+        limit = int(raw)
+    except Exception:  # noqa: BLE001 - 读不到设置（表还没建/值坏了）就用默认
+        limit = STALE_GEN_MINUTES
+    if limit <= 0:          # 设 0 表示关掉这个看门狗
+        return []
+
+    now = datetime.now()
+    done: list[int] = []
+    try:
+        rows = db.query("SELECT id, updated_at FROM articles WHERE status='generating'")
+    except Exception:  # noqa: BLE001
+        return []
+
+    for r in rows:
+        try:
+            seen = datetime.strptime(str(r["updated_at"])[:19], "%Y-%m-%d %H:%M:%S")
+        except (TypeError, ValueError):
+            continue
+        if (now - seen).total_seconds() < limit * 60:
+            continue
+        db.update("articles", r["id"], {
+            "status": "failed", "stage": "failed",
+            "error": (f"生成超过 {limit} 分钟没有进展，已自动中止（生图或模型调用卡住了）。"
+                      "先看一眼模型/生图服务是否正常，再点「重新写一篇」。"),
+        })
+        log.warning("清理卡死的生成任务 article=%s（%d 分钟无进展）", r["id"], limit)
+        done.append(int(r["id"]))
+    return done
+
 
 def due_schedules(now: datetime | None = None) -> list[dict[str, Any]]:
     now = now or datetime.now()
@@ -111,8 +156,12 @@ def run_schedule(schedule: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "article_id": article_id, "topic": picked["word"]}
     except Exception as exc:  # noqa: BLE001
         log.exception("定时任务失败")
+        # 别把前面写进去的决策卡盖掉——那正是排查「今天为什么没出稿」的唯一线索
+        prev = db.query_one("SELECT log FROM jobs WHERE id=?", (job_id,))
+        prev_log = (prev["log"] if prev else "") or ""
+        msg = f"失败：{type(exc).__name__}: {exc}"
         db.update("jobs", job_id, {"status": "failed",
-                                   "log": f"{type(exc).__name__}: {exc}",
+                                   "log": (prev_log + "\n\n" + msg).strip() if prev_log else msg,
                                    "finished_at": db.now()})
         db.update("schedules", sid, {"last_run": db.now()})
         return {"ok": False, "error": str(exc)}
@@ -123,6 +172,12 @@ def run_schedule(schedule: dict[str, Any]) -> dict[str, Any]:
 async def loop(interval_seconds: int = 30) -> None:
     log.info("定时器启动，每 %s 秒检查一次", interval_seconds)
     while True:
+        try:
+            stale = reap_stale_articles()
+            if stale:
+                log.info("已清理卡住的生成任务：%s", stale)
+        except Exception:  # noqa: BLE001
+            log.exception("清理卡住的生成任务失败")
         try:
             for s in due_schedules():
                 log.info("触发定时任务 %s", s["name"])

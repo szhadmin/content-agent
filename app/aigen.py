@@ -304,7 +304,7 @@ def _dashscope_reference(cfg: dict[str, Any], base: str, prompt: str,
     task_id = (d.get("output") or {}).get("task_id")
     if not task_id:
         return _extract_image(d)
-    deadline = time.time() + 180
+    deadline = time.time() + 90
     while time.time() < deadline:
         time.sleep(3)
         r = requests.get(f"{base}/tasks/{task_id}",
@@ -317,7 +317,7 @@ def _dashscope_reference(cfg: dict[str, Any], base: str, prompt: str,
         if status in ("FAILED", "CANCELED"):
             msg = out.get("message") or json.dumps(dd, ensure_ascii=False)[:200]
             raise RuntimeError(f"万相图像编辑失败：{msg}")
-    raise RuntimeError("万相图像编辑超时（180s）")
+    raise RuntimeError("万相图像编辑超时（90s）")
 
 
 def _combo_cache() -> dict[str, Any]:
@@ -600,7 +600,7 @@ def _post(url: str, cfg: dict[str, Any], payload: dict, headers: dict | None = N
         h.update(headers)
     try:
         r = requests.post(url, headers=h, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                          timeout=180)
+                          timeout=120)
     except requests.RequestException as exc:
         raise RuntimeError(f"生图服务连不上：{exc}") from exc
     if r.status_code >= 400:
@@ -672,7 +672,7 @@ def _text_image(cfg: dict[str, Any], prompt: str, *, prefix: str = "ai",
         task_id = (d.get("output") or {}).get("task_id")
         if not task_id:
             return _save_image(_extract_image(d), prefix=prefix)
-        deadline = time.time() + 120
+        deadline = time.time() + 90
         while time.time() < deadline:
             time.sleep(3)
             r = requests.get(f"{base}/tasks/{task_id}",
@@ -683,7 +683,7 @@ def _text_image(cfg: dict[str, Any], prompt: str, *, prefix: str = "ai",
                 return _save_image(_extract_image(dd), prefix=prefix)
             if status in ("FAILED", "CANCELED"):
                 raise RuntimeError(f"万相生图失败：{json.dumps(dd, ensure_ascii=False)[:200]}")
-        raise RuntimeError("万相生图超时（120s）")
+        raise RuntimeError("万相生图超时（90s）")
 
     # 默认 OpenAI images 兼容（智谱/OpenAI/SiliconFlow）
     d = _post(f"{base}/images/generations", cfg, {
