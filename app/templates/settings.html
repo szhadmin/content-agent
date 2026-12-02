@@ -52,12 +52,6 @@
     <label class="f"><span>封面标题最多几个字</span>
       <input type="number" id="s-covchars" min="4" max="20" value="{{ cover_max_chars }}" />
     </label>
-    <label class="f"><span>正文字数下限（汉字）</span>
-      <input type="number" id="s-wmin" min="100" max="20000" step="50" value="{{ word_min }}" />
-    </label>
-    <label class="f"><span>正文字数上限（汉字）</span>
-      <input type="number" id="s-wmax" min="100" max="20000" step="50" value="{{ word_max }}" />
-    </label>
     <label class="f"><span>每篇正文配几张图（账号没单独设置时用这个）</span>
       <input type="number" id="s-imgcount" min="0" max="8" value="{{ images_per_article }}" />
     </label>
@@ -148,6 +142,33 @@
   <div id="image-test-out" style="margin-top:12px"></div>
 </div>
 
+<div class="card" id="word-card">
+  <h2>正文字数</h2>
+  <p class="note" style="margin-bottom:10px">
+    一处设置、三处生效：写作提示词里的字数要求、稿子生成后的自检、超长时的自动压缩。
+    人物日常（看图稿）不受这里的下限约束。
+  </p>
+  <div class="grid3">
+    <label class="f"><span>正文下限（汉字）</span>
+      <input type="number" id="s-wmin" min="100" max="20000" step="50" value="{{ word_min }}" />
+    </label>
+    <label class="f"><span>正文上限（汉字）</span>
+      <input type="number" id="s-wmax" min="100" max="20000" step="50" value="{{ word_max }}" />
+    </label>
+    <label class="f"><span>常用档位（点一下自动填）</span>
+      <span class="btnrow">
+        <button data-wpreset="500-800" type="button" class="mini">短文 500-800</button>
+        <button data-wpreset="800-1200" type="button" class="mini">标准 800-1200</button>
+        <button data-wpreset="1200-2000" type="button" class="mini">长文 1200-2000</button>
+      </span>
+    </label>
+  </div>
+  <div class="btnrow" style="margin-top:10px">
+    <button class="primary" id="btn-save-word" type="button">保存字数</button>
+    <span class="note">当前生效：<b>{{ word_min }}-{{ word_max }}</b> 汉字</span>
+  </div>
+</div>
+
 <div class="card">
   <h2>写作规范（提示词）</h2>
   <p class="note" style="margin-bottom:10px">
@@ -213,10 +234,28 @@ $('#btn-save-style').addEventListener('click', async (e) => {
       cover_max_chars: parseInt($('#s-covchars').value, 10) || 10,
       images_per_article: parseInt($('#s-imgcount').value, 10) || 0,
       max_data_images: parseInt($('#s-maxdata').value, 10) || 0,
-      word_min: parseInt($('#s-wmin').value, 10) || 500,
-      word_max: parseInt($('#s-wmax').value, 10) || 800,
     });
     toast('已保存', 'ok');
+  } catch (err) { toast(err.message, 'err'); }
+  finally { busy(btn, false); }
+});
+
+/* ---------- 正文字数 ---------- */
+$$('[data-wpreset]').forEach(b => b.addEventListener('click', () => {
+  const [lo, hi] = (b.dataset.wpreset || '').split('-');
+  if (lo && hi) { $('#s-wmin').value = lo; $('#s-wmax').value = hi; }
+}));
+
+$('#btn-save-word').addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  const lo = parseInt($('#s-wmin').value, 10);
+  const hi = parseInt($('#s-wmax').value, 10);
+  if (!lo || !hi) { toast('字数要填数字', 'err'); return; }
+  if (hi < lo + 50) { toast('上限要比下限至少大 50 字', 'err'); return; }
+  busy(btn, true, '保存中…');
+  try {
+    await api('/api/settings', { word_min: lo, word_max: hi });
+    toast(`已保存：之后生成的稿子按 ${lo}-${hi} 汉字`, 'ok');
   } catch (err) { toast(err.message, 'err'); }
   finally { busy(btn, false); }
 });
