@@ -717,9 +717,6 @@ on('#btn-push', 'click', async (e) => {
   } finally { busy(btn, false); }
 });
 
-  ttRefresh();
-}
-
 on('#pub-confirm', 'change', (e) => {
   $('#btn-publish').disabled = !e.target.checked;
 });
