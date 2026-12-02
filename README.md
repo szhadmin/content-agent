@@ -122,6 +122,52 @@ docker build \
 
 镜像里没有浏览器（用不上），体积 400M 左右。
 
+---
+
+## 生产环境怎么部署（Docker + 域名反代）
+
+代码上传、构建、重启一条命令搞定：
+
+```bash
+export WXWB_SSH_HOST=your.server.com
+export WXWB_SSH_USER=root
+export WXWB_SSH_PASS='你的密码'
+export WXWB_DOMAIN=wx.example.com
+
+python deploy/deploy_docker.py            # 上传 + build + 重启
+python deploy/deploy_docker.py --no-build # 只重启
+python deploy/deploy_docker.py --logs     # 顺带看日志
+```
+
+几条约定：
+
+- **端口只绑本机**：`docker-compose.yml` 里是 `127.0.0.1:8899:8899`，公网进不来，
+  外网访问一律走 Caddy 反代（自动 HTTPS）
+- **数据挂 `./data`**：`WXWB_DATA=/data`，宿主机 `<部署目录>/data` 就是完整备份
+- **根路径部署**：容器里 `WXWB_PREFIX` 留空，所以反代域名要直接转发到 `/`，
+  不要挂子路径；老式的 `/wxwb` 子路径入口改用 301 跳到新域名
+- **`WXWB_PUBLIC_URL`** 要填对外域名（`https://wx.example.com`），
+  AI 生图取人物参考图要靠它下载
+
+Caddy 侧对应站点块：
+
+```
+wx.example.com {
+	encode gzip
+	reverse_proxy 127.0.0.1:8899 {
+		flush_interval -1
+	}
+	header {
+		X-Frame-Options "SAMEORIGIN"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+}
+```
+
+> `deploy/deploy.py`（systemd + venv）是老的部署方式，仍保留可用；
+> 现在推荐上面这套 Docker 方案——镜像不含浏览器，构建快、依赖不会漂。
+
 ### 挂在子路径 / 反向代理后面
 
 Caddy 例子（把 `https://your-domain.com/wxwb/*` 转给容器）：
