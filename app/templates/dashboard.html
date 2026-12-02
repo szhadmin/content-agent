@@ -93,11 +93,20 @@
     </p>
     {% if schedules %}
     <table class="t" style="margin-bottom:14px">
-      <thead><tr><th>名称</th><th style="width:80px">时间</th><th style="width:66px">档位</th><th style="width:80px">建草稿</th><th style="width:120px">状态</th><th style="width:170px"></th></tr></thead>
+      <thead><tr><th>名称</th><th style="width:132px">账号</th><th style="width:80px">时间</th><th style="width:66px">档位</th><th style="width:80px">建草稿</th><th style="width:120px">状态</th><th style="width:170px"></th></tr></thead>
       <tbody>
         {% for s in schedules %}
+        {% set _hit = (accounts | selectattr('id', 'equalto', s.account_id) | list) %}
         <tr>
           <td>{{ s.name }}</td>
+          <td>
+            {% if _hit %}
+            <span class="badge">{{ PLATFORM_LABELS.get(_hit[0].platform or 'wechat') }}</span>
+            {{ _hit[0].name }}
+            {% else %}
+            <span class="badge err">账号已删除</span>
+            {% endif %}
+          </td>
           <td>{{ '%02d:%02d' % (s.hour, s.minute) }}</td>
           <td><span class="badge">{{ SLOT_LABELS.get(s.slot, s.slot) }}</span></td>
           <td>{{ '是' if s.push_draft else '否' }}</td>
