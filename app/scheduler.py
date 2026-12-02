@@ -175,6 +175,19 @@ def run_schedule(schedule: dict[str, Any]) -> dict[str, Any]:
         db.update("jobs", job_id, {"status": "failed",
                                    "log": (prev_log + "\n\n" + msg).strip() if prev_log else msg,
                                    "finished_at": db.now()})
+        # 稿子已经建出来了就把状态也写失败：否则它会永远停在「生成中」，
+        # 界面上看不出出错，用户只会觉得「怎么一直是空的」
+        try:
+            job_row = db.query_one("SELECT article_id FROM jobs WHERE id=?", (job_id,))
+            art_id = job_row["article_id"] if job_row else None
+            if art_id:
+                db.update("articles", art_id, {
+                    "status": "failed", "stage": "failed",
+                    "error": f"定时任务失败：{type(exc).__name__}: {str(exc)[:200]}",
+                })
+                log.info("已把失败的文章标为 failed: article=%s", art_id)
+        except Exception:  # noqa: BLE001 - 兜底失败也不能影响任务收尾
+            log.exception("写文章失败状态失败")
         db.update("schedules", sid, {"last_run": db.now()})
         return {"ok": False, "error": str(exc)}
     finally:
