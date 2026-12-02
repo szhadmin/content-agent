@@ -15,6 +15,8 @@ from . import pipeline, topic_score, topics
 log = logging.getLogger("scheduler")
 
 _running: set[int] = set()
+# 同一天同一档位只允许一条任务在跑（见 run_schedule 里的说明）
+_running_slots: set[tuple[str, str]] = set()
 
 # 生成卡住多久算失败（分钟）。生图/模型偶尔会挂死：连接不断但不返回，
 # 线程就卡在那儿，文章永远停在 generating，用户看到的就是「生成不了」。
@@ -92,7 +94,15 @@ def run_schedule(schedule: dict[str, Any]) -> dict[str, Any]:
     sid = schedule["id"]
     if sid in _running:
         return {"skipped": True}
+    # 同一档位（同一天同一个 slot）只允许一条在跑。
+    # 否则「自动触发」和「手动点运行」会同时进去：两边都还没写 topics 记录，
+    # slot_has_article 都返回 False，于是同一档位出两篇稿（12-01 就这样重复过）。
+    slot_key = (db.today(), str(schedule.get("slot") or ""))
+    if slot_key in _running_slots:
+        log.info("档位 %s 正在生成，跳过任务「%s」", slot_key, schedule.get("name"))
+        return {"skipped": True, "reason": "同一档位正在生成中"}
     _running.add(sid)
+    _running_slots.add(slot_key)
     started = db.now()
     job_id = db.insert("jobs", {
         "kind": "schedule", "article_id": None, "status": "running",
@@ -167,6 +177,7 @@ def run_schedule(schedule: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": str(exc)}
     finally:
         _running.discard(sid)
+        _running_slots.discard(slot_key)
 
 
 async def loop(interval_seconds: int = 30) -> None:
