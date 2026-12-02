@@ -357,6 +357,210 @@ def _fetch_tophub(limit: int) -> list[dict[str, Any]]:
     return out
 
 
+# --------------------------------------------------------------------------
+# 补充热榜源
+# --------------------------------------------------------------------------
+# 微博榜单娱乐占比高、争议题少；头条/澎湃偏社会民生，抖音偏大众话题。
+# 多源都上榜的事件，基本可以确认是真热点（不是单站刷出来的），
+# 所以合并时把 sources 记下来，决策卡里能看见。
+#
+# 2026-12 实测（服务器在国内网络）：微博/头条/抖音/澎湃/B站 都通；
+# 知乎要登录态(401)、财联社改版(404)、虎扑(400)、V2EX 和 rebang 连接被重置。
+
+TOUTIAO_HOT = "https://www.toutiao.com/hot-event/hot-board/?origin=toutiao_pc"
+THEPAPER_HOT = "https://cache.thepaper.cn/contentapi/wwwIndex/rightSidebar"
+DOUYIN_HOT = ("https://www.douyin.com/aweme/v1/web/hot/search/list/"
+              "?device_platform=webapp&aid=6383")
+
+# 补充源只给排名、不给可比的热度值，按名次折算成与微博同量纲的等效热度。
+# 取值偏低是故意的：微博是主源、热度是真实值，补充源只是「多给一些题」，
+# 不能让它们把微博中段热度的题全挤出去（实测 base=90 万时头条能占掉一半名额）。
+SOURCE_BASE_HEAT = {"toutiao": 500_000, "douyin": 420_000, "thepaper": 330_000}
+
+
+def _heat_by_rank(rank: int, source: str) -> int:
+    """名次 → 等效热度。榜首给满，50 名左右降到 15%。"""
+    base = SOURCE_BASE_HEAT.get(source, 700_000)
+    ratio = max(0.15, 1 - (max(rank, 1) - 1) / 55)
+    return int(base * ratio)
+
+
+def _label_of(raw: str) -> str:
+    """把各源的标签词折算成微博那套（沸/新/热/商）。"""
+    t = (raw or "").strip().lower()
+    if t in ("hot", "沸", "1", "2"):
+        return "沸"
+    if t in ("new", "新", "3"):
+        return "新"
+    if t in ("ad", "商", "荐", "4", "5"):
+        return "商"
+    return ""
+
+
+def fetch_toutiao(limit: int = 50) -> list[dict[str, Any]]:
+    """今日头条热榜（只取榜单，跟已删的头条号发布模块无关）。"""
+    try:
+        r = requests.get(TOUTIAO_HOT, headers={"User-Agent": UA,
+                                              "Referer": "https://www.toutiao.com/"}, timeout=15)
+        items = (r.json() or {}).get("data") or []
+    except (requests.RequestException, ValueError):
+        return []
+    out: list[dict[str, Any]] = []
+    for idx, it in enumerate(items[:limit]):
+        word = (it.get("Title") or "").strip()
+        if not word:
+            continue
+        rank = idx + 1
+        out.append({
+            "rank": rank, "word": word,
+            "num": _heat_by_rank(rank, "toutiao"),
+            "label": _label_of(it.get("Label") or ""),
+            "is_new": 1 if (it.get("Label") or "").lower() == "new" else 0,
+            "is_ad": 0, "word_scheme": "", "note": "",
+            "source": "toutiao", "sources": ["toutiao"],
+            "raw_heat": it.get("HotValue") or "",
+        })
+    return out
+
+
+def fetch_thepaper(limit: int = 20) -> list[dict[str, Any]]:
+    """澎湃热榜：量少但都是硬新闻，社会议题为主。"""
+    try:
+        r = requests.get(THEPAPER_HOT, headers={"User-Agent": UA,
+                                               "Referer": "https://www.thepaper.cn/"}, timeout=15)
+        hot = ((r.json() or {}).get("data") or {}).get("hotNews") or []
+    except (requests.RequestException, ValueError):
+        return []
+    out: list[dict[str, Any]] = []
+    for idx, it in enumerate(hot[:limit]):
+        word = (it.get("name") or "").strip()
+        if not word:
+            continue
+        rank = idx + 1
+        out.append({
+            "rank": rank, "word": word,
+            "num": _heat_by_rank(rank, "thepaper"),
+            "label": "", "is_new": 0, "is_ad": 0, "word_scheme": "", "note": "",
+            "source": "thepaper", "sources": ["thepaper"],
+            "raw_heat": "",
+        })
+    return out
+
+
+def fetch_douyin(limit: int = 50) -> list[dict[str, Any]]:
+    """抖音热榜：大众话题多，适合找「能让普通人吵起来」的题。"""
+    try:
+        r = requests.get(DOUYIN_HOT, headers={"User-Agent": UA,
+                                             "Referer": "https://www.douyin.com/"}, timeout=15)
+        wl = ((r.json() or {}).get("data") or {}).get("word_list") or []
+    except (requests.RequestException, ValueError):
+        return []
+    out: list[dict[str, Any]] = []
+    for idx, it in enumerate(wl[:limit]):
+        word = (it.get("word") or "").strip()
+        if not word:
+            continue
+        rank = idx + 1
+        out.append({
+            "rank": rank, "word": word,
+            "num": _heat_by_rank(rank, "douyin"),
+            "label": "新" if it.get("is_n1") else "",
+            "is_new": 1 if it.get("is_n1") else 0,
+            "is_ad": 0, "word_scheme": "", "note": "",
+            "source": "douyin", "sources": ["douyin"],
+            "raw_heat": it.get("hot_value") or "",
+        })
+    return out
+
+
+SUPPLEMENT_FETCHERS = (
+    ("toutiao", fetch_toutiao),
+    ("thepaper", fetch_thepaper),
+    ("douyin", fetch_douyin),
+)
+
+
+def enabled_sources() -> list[str]:
+    """哪些源参与选题。设置项 topic_sources 可改，默认全开。"""
+    default = ["weibo"] + [name for name, _ in SUPPLEMENT_FETCHERS]
+    try:
+        raw = db.get_setting("topic_sources")
+    except Exception:  # noqa: BLE001 - 表还没建（首次启动/单测）就用默认
+        return default
+    if isinstance(raw, list) and raw:
+        return [str(x) for x in raw]
+    if isinstance(raw, str) and raw.strip():
+        return [s.strip() for s in raw.split(",") if s.strip()]
+    return default
+
+
+def _balance_sources(merged: list[dict[str, Any]], limit: int,
+                     min_per_source: int = 4) -> list[dict[str, Any]]:
+    """按热度排完再平衡一次：每个有候选的源至少留 min_per_source 条。
+
+    不然热度高的源会把名额吃光（实测头条能占掉一半），多源就白接了。
+    """
+    merged = sorted(merged, key=lambda x: x.get("num") or 0, reverse=True)
+    if not merged or len(merged) <= limit:
+        return merged
+
+    taken: set[int] = set()
+    picked: list[dict[str, Any]] = []
+    seen: dict[str, int] = {}
+    for it in merged:
+        if len(picked) >= limit:
+            break
+        src = (it.get("sources") or ["weibo"])[0]
+        if seen.get(src, 0) >= min_per_source:
+            continue
+        picked.append(it)
+        taken.add(id(it))
+        seen[src] = seen.get(src, 0) + 1
+
+    for it in merged:                       # 剩余名额按热度补满
+        if len(picked) >= limit:
+            break
+        if id(it) not in taken:
+            picked.append(it)
+            taken.add(id(it))
+
+    picked.sort(key=lambda x: x.get("num") or 0, reverse=True)
+    return picked
+
+
+def candidates(limit: int = 25, sources: list[str] | None = None) -> list[dict[str, Any]]:
+    """多源抓取 → 合并同一事件 → 按热度排序取前 N。
+
+    微博是主源（有真实热度值）；头条/澎湃/抖音是补充源（按名次折算热度）。
+    多源都上榜的同一事件会合并成一条，sources 里记着它出现在哪几个榜上。
+    """
+    from . import topic_score
+
+    picks = sources or enabled_sources()
+    raw: list[dict[str, Any]] = []
+
+    if "weibo" in picks:
+        raw += fetch_weibo(limit=max(limit, 30))
+    for name, fn in SUPPLEMENT_FETCHERS:
+        if name not in picks:
+            continue
+        try:
+            raw += fn()
+        except Exception:  # noqa: BLE001 - 某个源挂了不影响其它源
+            continue
+
+    # 微博条目自带 source，这里统一成 sources 列表，合并时好并起来
+    for it in raw:
+        if not it.get("sources"):
+            it["sources"] = [it.get("source") or "weibo"]
+
+    merged = topic_score.merge_same_event(raw) if raw else []
+    merged = _balance_sources(merged, limit)
+    out = [classify(i) for i in merged]
+    out.sort(key=lambda x: x.get("num") or 0, reverse=True)
+    return out[:limit]
+
+
 def classify(item: dict[str, Any]) -> dict[str, Any]:
     word = item["word"]
     hard = [k for k in HARD_BLOCK if k in word]
@@ -371,12 +575,6 @@ def classify(item: dict[str, Any]) -> dict[str, Any]:
         "usable": not hard and heat_ok,
         "caution": bool(soft),
     }
-
-
-def candidates(limit: int = 25) -> list[dict[str, Any]]:
-    raw = fetch_weibo(limit=max(limit, 30))
-    out = [classify(i) for i in raw]
-    return out[:limit]
 
 
 def candidates_text(items: list[dict[str, Any]], max_items: int = 25) -> str:

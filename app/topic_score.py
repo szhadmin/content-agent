@@ -174,6 +174,13 @@ def merge_same_event(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         group.sort(key=lambda x: x.get("num") or 0, reverse=True)
         head = dict(group[0])
         head["related"] = [g["word"] for g in group[1:]]
+        # 多源覆盖：几个榜上都有这条，说明是真热点不是单站刷的
+        srcs: list[str] = []
+        for g in group:
+            for s in (g.get("sources") or []):
+                if s not in srcs:
+                    srcs.append(s)
+        head["sources"] = srcs
         out.append(head)
     return out
 
@@ -515,10 +522,15 @@ def decision_card(ranked: list[dict[str, Any]], excluded: list[dict[str, str]],
     body: list[str] = []
     for i, it in enumerate(ranked[:5], 1):
         d = it["dims"]
+        src_txt = ""
+        srcs = it.get("sources") or []
+        if srcs:
+            src_txt = f"  来源: {'+'.join(srcs)}" + ("（多源共现）" if len(srcs) > 1 else "") + "\n"
         body.append(
             f"RANK{i} 《{it['word']}》 num={it.get('num') or 0:,} rank={it.get('rank')} "
             f"label={it.get('label') or '—'} is_new={1 if it.get('is_new') else 0}\n"
-            f"  H{d['H']} V{d['V']} C{d['C']} R{d['R']} K{d['K']} S{d['S']} "
+            + src_txt
+            + f"  H{d['H']} V{d['V']} C{d['C']} R{d['R']} K{d['K']} S{d['S']} "
             f"→ TOTAL {it['total']} [{it['grade']}]\n"
             + (f"  相关词条: {' '.join(it['related'])}（同一事件，已合并）\n" if it.get("related") else "")
             + f"  争议实况: {it['why']['C'] or '—'}\n"
