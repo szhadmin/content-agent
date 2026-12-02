@@ -5,6 +5,10 @@ services:
     image: wxwb:latest
     container_name: wxwb
     restart: unless-stopped
+    # 容器里要访问宿主机上的服务（比如本地模型网关 127.0.0.1:7863），
+    # 容器内的 127.0.0.1 是它自己，所以用这个别名指向宿主机。
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       # 只绑本机回环：外网走 Caddy 反代（https://wx.shizhenhuang.cloud），
       # 不把 8899 直接暴露到公网
