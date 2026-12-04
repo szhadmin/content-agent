@@ -106,7 +106,10 @@ def word_range() -> tuple[int, int]:
 def run_checks(title: str, digest: str, markdown: str,
                keywords: list[str] | None = None,
                min_words: int | None = None, max_words: int | None = None,
-               photo_mode: bool = False) -> dict[str, Any]:
+               photo_mode: bool = False, local_history: bool = False,
+               profile: str | None = None, title_min: int | None = None,
+               title_max: int | None = None, title_requires_local_term: bool | None = None,
+               local_terms: list[str] | None = None) -> dict[str, Any]:
     """返回结构化体检结果。warnings 是提醒，blockers 是必须处理。
 
     min_words / max_words 不传就吃「设置 → 正文字数」的全局值。
@@ -139,14 +142,40 @@ def run_checks(title: str, digest: str, markdown: str,
         warnings.append(f"正文 {words} 汉字，低于基准 {min_words}，容易退化成新闻搬运")
     elif words > max_words:
         warnings.append(f"正文 {words} 汉字，超过 {max_words}，完读率会掉")
-    if tlen > 15:
-        warnings.append(f"标题 {tlen} 字，超过 15 字，列表页可能被截断")
-    if photo_mode:
+    profile = (profile or ("photo" if photo_mode else "local_history" if local_history else "article")).strip()
+    if profile == "photo":
+        photo_mode = True
+    if profile == "local_history":
+        local_history = True
+    title_min = max(0, int(title_min if title_min is not None else (15 if local_history else 0)))
+    title_max = max(title_min, int(title_max if title_max is not None else (22 if local_history else 15)))
+    if tlen < title_min:
+        warnings.append(f"标题 {tlen} 字，低于建议下限 {title_min} 字")
+    if tlen > title_max:
+        warnings.append(f"标题 {tlen} 字，超过 {title_max} 字，列表页可能被截断")
+    if local_history:
+        default_terms = ("会同", "渠水", "高椅", "枫木", "坪村", "林城", "若水", "广坪", "团河", "堡子", "马鞍", "金竹", "粟", "杨")
+        terms = tuple(local_terms or default_terms)
+        requires_term = True if title_requires_local_term is None else title_requires_local_term
+        if requires_term and not any(t and t in (title or "") for t in terms):
+            warnings.append("地方史标题建议带具体地名或姓氏，让本地人一眼知道写的是哪里")
+        if stats["subheads"] < 2:
+            warnings.append("地方史稿建议 2-4 个小标题，按地名/年代/姓氏/生计推进")
+        if stats["bold"] < 2:
+            warnings.append("关键年代、出处或判断句建议少量加粗，不要整段高亮")
+        if "待考" in body_text or "据载" in body_text:
+            warnings.append("待考/据载内容请在发布前补充来源；不要把传说写成史实")
+    elif photo_mode:
         # 看图稿：标题本来就该是句大白话，小标题越少越好，加粗只用来点情绪
         if stats["subheads"] > 2:
             warnings.append(f"看图稿不建议加小标题（现在 {stats['subheads']} 处）")
         if stats["bold"] > 3:
             warnings.append(f"加粗 {stats['bold']} 处偏多，看图稿 0-2 处就够")
+    elif profile == "review":
+        if stats["subheads"] > 4:
+            warnings.append(f"体验/测评稿小标题 {stats['subheads']} 处偏多，建议控制在 0-4 处")
+        if stats["bold"] > 8:
+            warnings.append(f"加粗 {stats['bold']} 处偏多，建议突出少量结论")
     else:
         if "？" not in (title or "") and "?" not in (title or ""):
             warnings.append("标题里没有反问句，不符合「反问 + 结论」句式")
@@ -172,6 +201,7 @@ def run_checks(title: str, digest: str, markdown: str,
                         "」—— 若是「最后/最近/第一，第二」这类正常用法可忽略，否则请改掉")
 
     return {
+        "profile": profile,
         "words": words,
         "title_length": tlen,
         "tags": tags,

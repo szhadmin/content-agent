@@ -50,6 +50,10 @@
       <input type="text" id="quick-topic" placeholder="比如：为什么现在的年轻人不爱换手机了？" />
     </label>
     <label class="f" style="max-width:180px;margin-bottom:0">
+      <span>稿件档位</span>
+      <select id="quick-slot">{% for k, v in SLOT_LABELS.items() %}<option value="{{ k }}" {{ 'selected' if k=='extra' }}>{{ v }}</option>{% endfor %}</select>
+    </label>
+    <label class="f" style="max-width:220px;margin-bottom:0">
       <span>写给哪个号</span>
       <select id="quick-account">
         {% for a in accounts %}<option value="{{ a.id }}" {{ 'selected' if a.is_default }}>{{ PLATFORM_LABELS.get(a.platform or 'wechat') }}·{{ a.name }}</option>{% endfor %}
@@ -77,11 +81,11 @@
   <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px">
     <h2 style="margin:0">稿件</h2>
     <div class="btnrow">
-      <input type="text" id="art-search" placeholder="搜标题…" style="width:180px;padding:6px 9px" />
+      <input type="search" id="art-search" placeholder="搜标题…" aria-label="按标题搜索稿件" style="width:180px;padding:6px 9px" />
       <div id="art-tabs" class="btnrow" style="gap:6px"></div>
     </div>
   </div>
-  <div id="art-list"></div>
+  <div id="art-list" class="art-list-scroll" aria-live="polite"></div>
   <div id="art-pager" class="btnrow" style="justify-content:center;margin-top:12px"></div>
 </div>
 
@@ -244,7 +248,7 @@ $('#btn-quick-gen') && $('#btn-quick-gen').addEventListener('click', async (e) =
   busy(btn, true, '生成中…');
   try {
     const r = await api('/api/generate', {
-      topic, slot: 'extra',
+      topic, slot: $('#quick-slot').value || 'extra',
       account_id: parseInt($('#quick-account').value, 10) || null,
       async_mode: true,
     });

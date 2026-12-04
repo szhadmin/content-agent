@@ -2,43 +2,58 @@
 {% block title %}热搜选题 · {{ APP_NAME }}{% endblock %}
 {% block main %}
 
-<h1>热搜选题</h1>
-<p class="sub">抓微博热搜并按分类推荐。选哪个号，就按那个号的领域标「适不适合」，点一行就能开写。</p>
+<div class="page-heading">
+  <div><h1>热点选题</h1><p class="sub">先找适合账号的热点，再决定切入角度。热度不等于适合，不硬蹭。</p></div>
+  <button class="primary" id="btn-refresh" type="button">更新热点</button>
+</div>
 
-<div class="card">
-  <div class="inline" style="gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:12px">
-    <label class="f" style="max-width:220px"><span>给哪个号写</span>
+<div class="card topic-controls">
+  <div class="topic-account-row">
+    <label class="f"><span>写给哪个账号</span>
       <select id="acc">
         {% for a in accounts %}
-        <option value="{{ a.id }}" {{ 'selected' if a.is_default }}
-          data-domain="{{ a.topic_domain or '' }}"
-          data-platform="{{ a.platform or 'wechat' }}">{{ PLATFORM_LABELS.get(a.platform or 'wechat') }}·{{ a.name }}</option>
+        <option value="{{ a.id }}" {{ 'selected' if a.is_default }} data-domain="{{ a.topic_domain or '' }}" data-platform="{{ a.platform or 'wechat' }}">{{ PLATFORM_LABELS.get(a.platform or 'wechat') }} · {{ a.name }}</option>
         {% endfor %}
       </select>
     </label>
-    <label class="f" style="max-width:110px"><span>档位</span>
-      <select id="slot">
-        {% for k, v in SLOT_LABELS.items() %}
-        <option value="{{ k }}" {{ 'selected' if k=='morning' }}>{{ v }}</option>
-        {% endfor %}
-      </select>
+    <label class="f"><span>稿件档位</span>
+      <select id="slot">{% for k, v in SLOT_LABELS.items() %}<option value="{{ k }}" {{ 'selected' if k=='morning' }}>{{ v }}</option>{% endfor %}</select>
     </label>
-    <button class="primary" id="btn-refresh" type="button" style="margin-bottom:2px">刷新热搜</button>
-    <button id="btn-pick" type="button" style="margin-bottom:2px">让模型挑一条</button>
-    <span class="note" style="margin-bottom:9px" id="hint">点「刷新热搜」开始</span>
   </div>
-
-  <div id="pick-result"></div>
-
-  <div id="tabs" class="btnrow" style="gap:6px;margin-bottom:12px;flex-wrap:wrap"></div>
-
-  <div id="list" style="max-height:560px;overflow:auto;border:1px solid var(--line);border-radius:8px">
-    <div class="empty" style="padding:34px">还没抓取热搜</div>
+  <div class="topic-source-row">
+    <span class="control-label">榜单来源</span>
+    <div id="source-picks" class="source-picks">
+      <label class="source-check"><input type="checkbox" value="weibo" checked> 微博</label>
+      <label class="source-check"><input type="checkbox" value="toutiao" checked> 头条</label>
+      <label class="source-check"><input type="checkbox" value="thepaper" checked> 澎湃</label>
+      <label class="source-check"><input type="checkbox" value="douyin" checked> 抖音</label>
+    </div>
+    <span class="note fetch-status" id="hint">正在加载热点…</span>
   </div>
-  <p class="note" style="margin:10px 0 0">
-    分类由「关键词规则 + 模型语义判断」两段完成，<b>带 ★ 的那个是这个号领域对应的分类</b>。
-    灰标=已按硬性规则排除（涉政/八卦/体育赛果等），仍可点开写。
-  </p>
+  <div class="topic-filter-row">
+    <label class="f"><span>搜索热点</span><input type="search" id="topic-search" placeholder="输入关键词，筛选当前榜单" aria-label="搜索当前热点榜单" /></label>
+    <label class="f"><span>最低热度</span><input type="number" id="min-heat" min="0" step="10000" value="0" /></label>
+    <button id="btn-pick" type="button">智能推荐</button>
+    <button id="btn-angle" type="button">自定义热点角度</button>
+  </div>
+</div>
+
+<div id="pick-result"></div>
+<div class="card topics-card">
+  <div class="section-heading"><div><h2>热点榜单</h2><p class="note">点击「找角度」查看写法；确定后直接开写。</p></div></div>
+  <div id="tabs" class="topic-tabs"></div>
+  <div id="list" class="topic-list" aria-live="polite"><div class="empty">正在加载热点…</div></div>
+  <p class="note topic-footnote">★ 表示账号主分类。灰色条目已命中排除规则，仍可手动查看；发布前请核实事实。</p>
+</div>
+
+<div id="angle-workbench" class="card angle-workbench" style="display:none">
+  <div class="section-heading"><div><h2>热点角度工作台</h2><p class="note">补充事实与参照，再生成具体写法。参照只借结构，不照搬表达。</p></div><button id="btn-close-angle" class="ghost" type="button">收起</button></div>
+  <div class="angle-input-grid">
+    <label class="f"><span>已知事实 / 来源 / 目标读者（选填）</span><textarea id="topic-evidence" rows="4" placeholder="粘贴权威报道标题、链接或已核实材料"></textarea></label>
+    <label class="f"><span>爆款参照（选填）</span><textarea id="topic-reference" rows="4" placeholder="粘贴自己的旧稿或公开文章片段，分析开头、节奏和互动"></textarea></label>
+  </div>
+  <div class="btnrow angle-tools"><button type="button" id="btn-fill-reference" class="mini">填入参照提示</button><button type="button" id="btn-copy-angle" class="mini">复制检索词</button><span class="note">可在微信搜一搜、知乎、头条搜索同题材文章。</span></div>
+  <div id="angle-results"></div>
 </div>
 
 <div class="card">
@@ -83,6 +98,7 @@ let items = [];
 let counts = {};
 let activeCat = '全部';
 let starCat = '';
+let activeSources = ['weibo', 'toutiao', 'thepaper', 'douyin'];
 
 function accId() { return parseInt($('#acc').value, 10) || null; }
 function heatText(n) { return n ? n.toLocaleString() : '—'; }
@@ -96,7 +112,7 @@ function renderTabs() {
     const n = c === '全部' ? total : (counts[c] || 0);
     const on = c === activeCat;
     const star = (c === starCat && c !== '全部') ? ' ★' : '';
-    return `<button data-cat="${esc(c)}" type="button"
+    return `<button data-cat="${esc(c)}" type="button" class="${on ? 'is-active' : ''}"
       style="${on ? 'background:var(--brand);border-color:var(--brand);color:#fff;font-weight:600;' : ''}">
       ${esc(c)}${star}<span style="opacity:.75;margin-left:5px">${n}</span></button>`;
   }).join('');
@@ -108,7 +124,10 @@ function renderTabs() {
 
 function render() {
   const box = $('#list');
-  const shown = items.filter(it => activeCat === '全部' || (it.category || '其他') === activeCat);
+  const query = ($('#topic-search')?.value || '').trim().toLowerCase();
+  const shown = items.filter(it => (activeCat === '全部' || (it.category || '其他') === activeCat)
+    && (!query || String(it.word || '').toLowerCase().includes(query))
+    && (Number(it.num || 0) >= (parseInt($('#min-heat')?.value || '0', 10) || 0)));
   if (!shown.length) {
     box.innerHTML = '<div class="empty" style="padding:34px">这个分类下没有条目</div>';
     return;
@@ -121,22 +140,30 @@ function render() {
       : (fit ? '' : `<span class="badge">未命中领域</span>`);
     const blocked = (it.hard_block && it.hard_block.length)
       ? `<span class="badge warn">排除：${esc(it.hard_block.join('/'))}</span>` : '';
-    return `<div style="display:flex;gap:10px;align-items:center;padding:10px 12px;border-bottom:1px solid #f1f2f4;${it.usable ? '' : 'opacity:.5'}">
-      <b style="color:var(--ink3);font-size:12px;min-width:22px">${it.rank}</b>
-      <div style="flex:1;min-width:0">
-        <div style="font-size:13.5px">${esc(it.word)}</div>
-        <div style="margin-top:3px;display:flex;gap:6px;flex-wrap:wrap">
-          <span class="badge">${heatText(it.num)}</span>
-          <span class="badge blue">${esc(it.category || '其他')}</span>
-          ${fitBadge}${blocked}
+    return `<article class="topic-item ${it.usable ? '' : 'is-blocked'}">
+      <div class="topic-rank">${it.rank}</div>
+      <div class="topic-content">
+        <h3 class="topic-title">${esc(it.word)}</h3>
+        <div class="topic-badges">
+          <span class="badge">热度 ${heatText(it.num)}</span>
+          ${(it.sources || (it.source ? [it.source] : [])).map(s => `<span class="badge">${esc(({weibo:'微博',toutiao:'头条',thepaper:'澎湃',douyin:'抖音'})[s] || s)}</span>`).join('')}
+          <span class="badge blue">${esc(it.category || '其他')}</span>${fitBadge}${blocked}
         </div>
       </div>
-      <button data-write="${idx}" type="button" style="flex:0 0 auto">写这篇</button>
-    </div>`;
+      <div class="topic-actions"><button data-angle="${idx}" type="button">找角度</button><button data-write="${idx}" type="button" class="primary">写这篇</button></div>
+    </article>`;
   }).join('');
 
   $$('[data-write]', box).forEach(b => b.addEventListener('click', () => {
     write(items[parseInt(b.dataset.write, 10)]);
+  }));
+  $$('[data-angle]', box).forEach(b => b.addEventListener('click', () => {
+    const it = items[parseInt(b.dataset.angle, 10)];
+    if (!it) return;
+    $('#topic-search').value = it.word;
+    $('#angle-workbench').style.display = '';
+    $('#angle-workbench').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('#btn-angle').click();
   }));
 }
 
@@ -166,9 +193,11 @@ async function classifyInBackground() {
 async function refresh() {
   const btn = $('#btn-refresh');
   busy(btn, true, '抓取中…');
-  $('#hint').textContent = '正在抓微博热搜并分类…';
+  $('#hint').textContent = '正在抓取所选平台榜单并分类…';
   try {
-    const r = await api('/api/topics/fetch', { limit: 40, account_id: accId() });
+    activeSources = $$('#source-picks input:checked').map(x => x.value);
+    if (!activeSources.length) throw new Error('至少勾选一个热点来源');
+    const r = await api('/api/topics/fetch', { limit: 60, account_id: accId(), sources: activeSources });
     items = r.items || [];
     counts = r.counts || {};
     if (Array.isArray(r.categories) && r.categories.length) CATS = r.categories;
@@ -200,7 +229,9 @@ $('#btn-pick').addEventListener('click', async (e) => {
   const btn = e.currentTarget;
   busy(btn, true, '模型挑选中…');
   try {
-    const r = await api('/api/topics/pick', { limit: 30, account_id: accId() });
+    activeSources = $$('#source-picks input:checked').map(x => x.value);
+    if (!activeSources.length) throw new Error('至少勾选一个热点来源');
+    const r = await api('/api/topics/pick', { limit: 60, account_id: accId(), slot: $('#slot').value, sources: activeSources });
     items = r.candidates || [];
     if (Array.isArray(r.categories) && r.categories.length) CATS = r.categories;
     counts = {};
@@ -248,6 +279,7 @@ async function write(it) {
       rank: it.rank,
       heat: it.num,
       source: it.source || 'weibo',
+      angle_extra: it.extra || '',
       async_mode: true,          // 立刻返回，去稿子页看实时进度
     });
     location.href = P + '/article/' + r.article_id + '?generating=1';
@@ -257,8 +289,75 @@ async function write(it) {
   }
 }
 
+$('#btn-close-angle').addEventListener('click', () => { $('#angle-workbench').style.display = 'none'; });
 $('#btn-refresh').addEventListener('click', refresh);
 $('#acc').addEventListener('change', () => { if (items.length) refresh(); });
+$('#topic-search').addEventListener('input', render);
+$('#min-heat').addEventListener('input', render);
+$('#source-picks').addEventListener('change', () => {
+  activeSources = $$('#source-picks input:checked').map(x => x.value);
+});
+
+$('#btn-fill-reference').addEventListener('click', () => {
+  const topic = ($('#topic-search').value || '').trim() || ($('#m-title').value || '').trim();
+  if (!topic) { toast('先输入热点关键词', 'err'); return; }
+  $('#topic-reference').value = `检索线索：${topic}\n请只提炼公开文章的开头方式、信息递进、读者收益和互动设计，不复制原文。`;
+});
+$('#btn-copy-angle').addEventListener('click', async () => {
+  const topic = ($('#topic-search').value || '').trim() || ($('#m-title').value || '').trim();
+  if (!topic) { toast('先输入热点关键词', 'err'); return; }
+  try { await navigator.clipboard.writeText(topic); toast('检索词已复制', 'ok'); }
+  catch (e) { toast('浏览器不允许复制，请手动选中关键词', 'err'); }
+});
+
+$('#btn-angle').addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  const selected = items.find(x => x.word === ($('#topic-search').value || '').trim())
+    || items.find(x => x.rank === (parseInt(document.querySelector('[data-write]')?.dataset.write || '-1', 10) + 1));
+  const topic = ($('#topic-search').value || '').trim() || ($('#m-title').value || '').trim() || (selected && selected.word);
+  if (!topic) { toast('先从热点列表点「做角度」或输入关键词', 'err'); return; }
+  $('#angle-workbench').style.display = '';
+  busy(btn, true, '正在找切入点…');
+  $('#angle-results').innerHTML = '<div class="empty" style="padding:14px">正在结合账号定位分析角度…</div>';
+  try {
+    const r = await api('/api/topics/angles', {
+      topic, account_id: accId(),
+      evidence: $('#topic-evidence').value.trim(),
+      reference: $('#topic-reference').value.trim(),
+    });
+    renderAngles(topic, r.result || {});
+  } catch (err) { $('#angle-results').innerHTML = `<div class="alert warn">${esc(err.message)}</div>`; }
+  finally { busy(btn, false); }
+});
+
+function renderAngles(topic, result) {
+  const angles = result.angles || [];
+  let html = `<div class="alert info"><b>真实连接点：</b>${esc(result.fit || '待核实')}</div>`;
+  const ref = result.reference_analysis || {};
+  if (ref.hook || ref.structure || ref.interaction || ref.transfer) {
+    html += `<details class="card" style="margin:8px 0"><summary style="cursor:pointer"><b>爆款结构拆解（只借方法）</b></summary>
+      <p><b>开头：</b>${esc(ref.hook || '未提供')}</p><p><b>递进：</b>${esc(ref.structure || '')}</p>
+      <p><b>互动：</b>${esc(ref.interaction || '')}</p><p><b>可迁移：</b>${esc(ref.transfer || '')}</p></details>`;
+  }
+  html += angles.map((a, i) => `<div class="card" style="margin:10px 0;padding:14px">
+    <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><b>${i + 1}. ${esc(a.name || '切入角度')}</b>
+      <button type="button" data-angle-write="${i}" class="primary">按此角度开写</button></div>
+    <p><b>标题：</b>${esc(a.title || '')}</p><p><b>读者价值：</b>${esc(a.reader_value || '')}</p>
+    <p><b>开头钩子：</b>${esc(a.hook || '')}</p>
+    <p><b>结构：</b>${(a.outline || []).map(esc).join(' → ')}</p>
+    <p><b>发布前核实：</b>${(a.evidence_to_check || []).map(esc).join('；') || '暂无'}</p>
+    <p><b>互动：</b>${esc(a.interaction || '')}</p><p><b>转发理由：</b>${esc(a.share_reason || '')}</p>
+  </div>`).join('');
+  if (result.distribution?.length) html += `<div class="alert ok"><b>发布后分发</b><ul class="list">${result.distribution.map(x => typeof x === 'string' ? `<li>${esc(x)}</li>` : `<li><b>${esc(x.when || '')}：</b>${esc(x.action || '')} · ${esc(x.purpose || '')}</li>`).join('')}</ul></div>`;
+  if (result.metrics?.length) html += `<div class="alert info"><b>复盘指标</b><ul class="list">${result.metrics.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
+  if (result.do_not_claim?.length) html += `<div class="alert warn"><b>当前材料支撑不了</b><ul class="list">${result.do_not_claim.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>`;
+  $('#angle-results').innerHTML = html;
+  $$('[data-angle-write]').forEach(b => b.addEventListener('click', () => {
+    const a = angles[parseInt(b.dataset.angleWrite, 10)] || {};
+    const extra = `切入角度：${a.name || ''}\n标题参考：${a.title || ''}\n读者价值：${a.reader_value || ''}\n开头：${a.hook || ''}\n结构：${(a.outline || []).join('；')}\n互动问题：${a.interaction || ''}\n事实核查清单：${(a.evidence_to_check || []).join('；')}\n不得超出材料推断。`;
+    write({ word: topic, rank: 0, num: 0, source: 'manual', extra });
+  }));
+}
 
 $('#btn-add-topic').addEventListener('click', async () => {
   const title = $('#m-title').value.trim();

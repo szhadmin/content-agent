@@ -140,38 +140,22 @@ def category_counts(items: list[dict[str, Any]]) -> dict[str, int]:
 
 
 def category_for_domain(domain: str) -> str:
-    """账号的「选题领域」映射到默认分类标签，用于热搜页自动切 tab。"""
+    """账号「选题领域」映射分类；规则顺序优先具体垂类、再一般类别。"""
     d = (domain or "").lower()
     if not d:
         return ""
     table = (
         ("ACG", ("游戏", "动漫", "电竞", "二次元", "acg")),
         ("体育", ("体育", "足球", "篮球", "赛事", "运动")),
-        ("财经", ("财经", "金融", "股票", "投资", "理财", "经济", "商业", "楼市")),
-        ("教育", ("教育", "升学", "考试", "校园", "教师", "育儿")),
-        ("健康", ("健康", "医疗", "养生", "医学", "疾病")),
-        ("财经", (
-        "股市", "a股", "港股", "美股", "大盘", "沪指", "上证", "深成指", "创业板",
-        "黄金", "金价", "汇率", "人民币", "美元", "美联储", "降息", "加息", "债市",
-        "基金", "理财", "存款", "利率", "通胀", "cpi", "gdp", "财报", "业绩",
-        "比特币", "加密货币", "楼市", "央行", "货币政策", "ipo", "市值", "涨停",
-        "跌停", "大宗商品", "期货", "房价跌", "降准", "熔断", "证券", "券商",
-    )),
-    ("科技", ("科技", "ai", "芯片", "数码", "互联网", "手机", "大模型", "机器", "自动")),
-        ("教育", (
-        "高考", "中考", "考研", "考公", "四六级", "留学", "招生", "开学", "寒假",
-        "暑假", "学费", "补课", "双减", "教师", "老师", "学校", "大学", "录取",
-        "志愿", "专业", "校招", "论文", "学历", "幼儿园", "托管", "作业", "课本",
-        "教材", "院士", "博士", "硕士", "奖学金", "宿舍", "校园", "家长会",
-    )),
-    ("健康", (
-        "医保", "疫情", "流感", "疫苗", "医院", "医生", "护士", "癌症", "疾病",
-        "药品", "体检", "心理健康", "抑郁", "焦虑", "猝死", "手术", "门诊",
-        "挂号", "养生", "血压", "血糖", "减肥", "睡眠", "营养", "过敏", "发烧",
-        "感染", "病毒", "器官", "献血", "急救", "医美",
-    )),
-    ("文娱", ("文娱", "娱乐", "影视", "明星", "音乐", "综艺")),
-        ("生活", ("生活", "健康", "美食", "旅行", "教育", "职场", "消费", "时尚", "穿搭", "美妆")),
+        ("财经", ("财经", "金融", "股票", "投资", "理财", "经济", "商业", "楼市",
+                   "股市", "a股", "港股", "美股", "大盘", "沪指", "上证", "黄金", "金价",
+                   "汇率", "人民币", "美元", "美联储", "降息", "基金", "存款", "利率", "gdp",
+                   "比特币", "央行", "证券", "券商")),
+        ("科技", ("科技", "人工智能", "ai", "芯片", "数码", "互联网", "手机", "大模型", "机器")),
+        ("教育", ("教育", "升学", "考试", "校园", "教师", "育儿", "高考", "中考", "考研", "留学")),
+        ("健康", ("健康", "医疗", "养生", "医学", "疾病", "医保", "医院", "医生")),
+        ("文娱", ("文娱", "娱乐", "影视", "明星", "音乐", "综艺")),
+        ("生活", ("生活", "美食", "旅行", "职场", "消费", "时尚", "穿搭", "美妆")),
         ("社会", ("社会", "民生", "新闻", "评论")),
     )
     for cat, kws in table:
@@ -308,7 +292,9 @@ def fetch_weibo(limit: int = 50) -> list[dict[str, Any]]:
                 "is_ad": 1 if it.get("is_ad") else 0,
                 "word_scheme": it.get("word_scheme") or "",
                 "note": it.get("note") or "",
-                "source": "weibo",
+                "source": "weibo", "sources": ["weibo"],
+                "heat_kind": "observed", "heat_is_estimate": False,
+                "heat_label": "微博榜单实测热度值",
             })
     except (requests.RequestException, ValueError):
         items = []
@@ -353,7 +339,10 @@ def _fetch_tophub(limit: int) -> list[dict[str, Any]]:
         word = re.sub(r"<[^>]+>", "", m.group(2)).strip()
         if word:
             out.append({"rank": len(out) + 1, "word": word, "num": 0,
-                        "label": "", "note": "", "source": "tophub"})
+                        "heat_kind": "rank_only", "heat_is_estimate": False,
+                        "heat_label": "仅有榜单名次，未提供热度值",
+                        "label": "", "note": "", "source": "tophub",
+                        "sources": ["tophub"]})
     return out
 
 
@@ -413,7 +402,11 @@ def fetch_toutiao(limit: int = 50) -> list[dict[str, Any]]:
         rank = idx + 1
         out.append({
             "rank": rank, "word": word,
+            # Keep the legacy numeric field for sorting/API compatibility, but mark it
+            # explicitly as a rank-derived estimate rather than observed heat.
             "num": _heat_by_rank(rank, "toutiao"),
+            "heat_kind": "estimated_rank", "heat_is_estimate": True,
+            "heat_label": "名次估算（非平台热度值）",
             "label": _label_of(it.get("Label") or ""),
             "is_new": 1 if (it.get("Label") or "").lower() == "new" else 0,
             "is_ad": 0, "word_scheme": "", "note": "",
@@ -440,6 +433,8 @@ def fetch_thepaper(limit: int = 20) -> list[dict[str, Any]]:
         out.append({
             "rank": rank, "word": word,
             "num": _heat_by_rank(rank, "thepaper"),
+            "heat_kind": "estimated_rank", "heat_is_estimate": True,
+            "heat_label": "名次估算（非平台热度值）",
             "label": "", "is_new": 0, "is_ad": 0, "word_scheme": "", "note": "",
             "source": "thepaper", "sources": ["thepaper"],
             "raw_heat": "",
@@ -464,6 +459,8 @@ def fetch_douyin(limit: int = 50) -> list[dict[str, Any]]:
         out.append({
             "rank": rank, "word": word,
             "num": _heat_by_rank(rank, "douyin"),
+            "heat_kind": "estimated_rank", "heat_is_estimate": True,
+            "heat_label": "名次估算（非平台热度值）",
             "label": "新" if it.get("is_n1") else "",
             "is_new": 1 if it.get("is_n1") else 0,
             "is_ad": 0, "word_scheme": "", "note": "",
@@ -580,9 +577,14 @@ def classify(item: dict[str, Any]) -> dict[str, Any]:
 def candidates_text(items: list[dict[str, Any]], max_items: int = 25) -> str:
     lines = []
     for i, it in enumerate([x for x in items if x["usable"]][:max_items], 1):
-        heat = f"{it['num']:,}" if it["num"] else "—"
-        flag = " ·争议" if it["caution"] else ""
-        lines.append(f"{i}. {it['word']} | {heat} | {it['label']}{flag}")
+        heat = f"{it['num']:,}" if it.get("num") else "—"
+        source_names = "+".join(it.get("sources") or ([it.get("source")] if it.get("source") else [])) or "来源待核"
+        heat_basis = it.get("heat_label") or (
+            "微博榜单实测热度值" if it.get("source") == "weibo" else
+            "名次估算（非平台热度值）" if it.get("heat_is_estimate") else
+            "仅有榜单名次，未提供热度值" if not it.get("num") else "热度口径待确认")
+        flag = " ·争议" if it.get("caution") else ""
+        lines.append(f"{i}. {it['word']} | {heat}（{heat_basis}） | 来源:{source_names} | {it.get('label') or '—'}{flag}")
     return "\n".join(lines)
 
 
@@ -597,10 +599,15 @@ def remember(day: str, slot: str, title: str, *, source: str = "weibo",
              rank: int | None = None, heat: int | None = None,
              keywords: list[str] | None = None, note: str = "",
              article_id: int | None = None, score: int = 0, axis: str = "",
-             decision_reason: str = "") -> int:
-    existing = db.query_one(
-        "SELECT id FROM topics WHERE day=? AND slot=? AND title=?", (day, slot, title)
-    )
+             decision_reason: str = "", account_id: int | None = None) -> int:
+    if account_id:
+        existing = db.query_one(
+            "SELECT id FROM topics WHERE day=? AND slot=? AND title=? AND account_id=?",
+            (day, slot, title, int(account_id)))
+    else:
+        existing = db.query_one(
+            "SELECT id FROM topics WHERE day=? AND slot=? AND title=?", (day, slot, title)
+        )
     if existing:
         return int(existing["id"])
     return db.insert("topics", {
@@ -611,11 +618,23 @@ def remember(day: str, slot: str, title: str, *, source: str = "weibo",
         # 选题打分（老库通过 _ensure_columns 补列，读的时候别强校验）
         "score": int(score or 0), "axis": axis or "",
         "decision_reason": decision_reason or "",
+        "account_id": int(account_id) if account_id else None,
     })
 
 
-def slot_has_article(day: str, slot: str) -> bool:
-    row = db.query_one("SELECT id FROM topics WHERE day=? AND slot=?", (day, slot))
+def slot_has_article(day: str, slot: str, account_id: int | None = None) -> bool:
+    """这个账号今天这一档是否已经出过稿。
+
+    account_id 给了就按账号判：两个号配了同一时段（比如都 08:00 morning），
+    各自都该出一篇；不按账号判会让先跑完的号把另一个号顶掉。
+    历史行 account_id 为空（多号改造前写的），只在不指定账号时才匹配。
+    """
+    if account_id:
+        row = db.query_one(
+            "SELECT id FROM topics WHERE day=? AND slot=? AND account_id=?",
+            (day, slot, int(account_id)))
+    else:
+        row = db.query_one("SELECT id FROM topics WHERE day=? AND slot=?", (day, slot))
     return bool(row)
 
 

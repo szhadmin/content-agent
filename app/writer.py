@@ -12,6 +12,7 @@ from .personas import platform_writing_rule
 from .prompts import (
     DEFAULT_STYLE_PROMPT,
     HUMANIZE_PROMPT,
+    HOT_TOPIC_ANGLE_PROMPT,
     LAYOUT_PROMPT,
     TOPIC_SELECT_PROMPT,
     title_rule_for,
@@ -126,6 +127,49 @@ def _extract_json(text: str) -> Any:
 
 
 # --------------------------------------------------------------------------
+
+def design_hot_topic(topic: str, account: dict[str, Any] | None = None,
+                     evidence: str = "") -> dict[str, Any]:
+    """生成热点关联角度、事实核查清单和分发动作。"""
+    account = account or {}
+    prompt = HOT_TOPIC_ANGLE_PROMPT.format(
+        topic=(topic or "").strip()[:300],
+        author=account.get("name") or account.get("author") or "公众号",
+        persona=(account.get("persona") or "未设置；以账号领域和读者需求为准")[:1200],
+        domain=(account.get("topic_domain") or "综合内容")[:500],
+        evidence=(evidence or "暂无补充材料；先检索权威来源并核对发布时间")[:3000],
+    )
+    out = chat([
+        {"role": "system", "content": "你是严谨的公众号增长编辑。只基于已给材料提出内容方案，事实待核项必须显式列出。只输出 JSON。"},
+        {"role": "user", "content": prompt},
+    ], json_mode=True, temperature=0.65)
+    data = _extract_json(out)
+    if not isinstance(data, dict):
+        raise LLMError("热点角度结果格式不对")
+    data["angles"] = [x for x in (data.get("angles") or []) if isinstance(x, dict)][:3]
+    # 新版模型可能把分发动作返回成对象，保留 when/action/purpose 给前端展示。
+    data["distribution"] = [x for x in (data.get("distribution") or [])
+                            if isinstance(x, (str, dict))][:8]
+    data["do_not_claim"] = [str(x) for x in (data.get("do_not_claim") or [])][:8]
+    data["metrics"] = [str(x) for x in (data.get("metrics") or [])][:8]
+    if not isinstance(data.get("reference_analysis"), dict):
+        data["reference_analysis"] = {}
+    ref = data["reference_analysis"]
+    # Always make provenance explicit, including for legacy model responses.
+    ref.setdefault("provided", "是" if evidence.strip() else "否")
+    ref.setdefault("basis", "用户提供材料" if evidence.strip() else "未提供参照材料")
+    if not evidence.strip():
+        ref.update({"provided": "否", "basis": "未提供参照材料",
+                    "hook": "未提供", "structure": "未提供",
+                    "interaction": "未提供", "transfer": "未提供"})
+    audit = data.get("evidence_audit")
+    if not isinstance(audit, dict):
+        audit = {}
+    audit.setdefault("sources", [])
+    audit.setdefault("facts_to_verify", [])
+    data["evidence_audit"] = audit
+    return data
+
 
 def pick_topic(items: list[dict[str, Any]], author: str, recent_lines: list[str],
                candidates_txt: str, account: dict | None = None) -> dict[str, Any]:

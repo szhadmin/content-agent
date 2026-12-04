@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import aigen, characters, checks, cover as cover_mod, db, images, personas, photo, pipeline, render, scheduler, security, topic_score, topics, writer
+from . import aigen, analytics, characters, charposts, checks, cover as cover_mod, db, images, personas, photo, pipeline, render, scheduler, security, topic_score, topics, writer
 from .prompts import DEFAULT_STYLE_PROMPT
 from .settings import (
     APP_NAME,
@@ -266,7 +266,10 @@ async def api_topics_fetch(request: Request):
     body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
     limit = int(body.get("limit") or 25)
     try:
-        items = await asyncio.to_thread(topics.candidates, limit)
+        selected_sources = body.get("sources")
+        allowed_sources = {"weibo", "toutiao", "thepaper", "douyin"}
+        selected_sources = [str(s) for s in selected_sources if str(s) in allowed_sources] if isinstance(selected_sources, list) else None
+        items = await asyncio.to_thread(topics.candidates, limit, selected_sources)
     except Exception as exc:  # noqa: BLE001
         return fail(f"抓取失败：{exc}")
 
@@ -329,7 +332,10 @@ async def api_topics_pick(request: Request):
     body = await request.json()
     limit = int(body.get("limit") or 25)
     acc = pipeline.get_account(body.get("account_id"))
-    items = topics.candidates(limit)
+    selected_sources = body.get("sources")
+    allowed_sources = {"weibo", "toutiao", "thepaper", "douyin"}
+    selected_sources = [str(s) for s in selected_sources if str(s) in allowed_sources] if isinstance(selected_sources, list) else None
+    items = topics.candidates(limit, selected_sources)
     if not items:
         return fail("没抓到候选")
     # 五维争议打分（weibo-hot-topic-scoring）：先出决策卡，再决定选哪条
@@ -337,7 +343,8 @@ async def api_topics_pick(request: Request):
         scored = await asyncio.to_thread(
             topic_score.pick, items,
             slot=body.get("slot") or "auto",
-            source_line=f"weibo 主榜 {len(items)} 条")
+            source_line=f"{'+'.join(selected_sources or topics.enabled_sources())} 榜单 {len(items)} 条",
+            domain=acc.get("topic_domain") or "")
     except Exception as exc:  # noqa: BLE001
         log.exception("选题打分失败")
         return fail(f"选题打分失败：{exc}")
@@ -355,6 +362,30 @@ async def api_topics_pick(request: Request):
               counts=topics.category_counts(items),
               categories=list(topics.CATEGORIES),
               default_category=topics.category_for_domain(acc.get("topic_domain") or ""))
+
+
+@app.post("/api/topics/angles")
+async def api_topics_angles(request: Request):
+    """围绕热点生成账号定制角度、核查项和分发建议。"""
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    body = await request.json()
+    title = (body.get("topic") or "").strip()
+    if not title:
+        return fail("先填写热点关键词")
+    try:
+        acc = pipeline.get_account(body.get("account_id"))
+        evidence = (body.get("evidence") or "").strip()
+        reference = (body.get("reference") or "").strip()
+        if reference:
+            evidence = (evidence + "\n\n爆款参照（仅拆结构，不仿写）：\n" + reference).strip()
+        result = await asyncio.to_thread(
+            writer.design_hot_topic, title, acc, evidence)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("热点角度生成失败")
+        return fail(f"角度生成失败：{exc}", 500)
+    return ok(result=result)
 
 
 @app.post("/api/topics/manual")
@@ -430,25 +461,34 @@ async def api_generate(request: Request):
     try:
         acc = pipeline.get_account(body.get("account_id"))
         tid = topics.remember(db.today(), slot, topic_title, source=body.get("source") or "manual",
-                              rank=body.get("rank"), heat=body.get("heat"))
+                              rank=body.get("rank"), heat=body.get("heat"),
+                              account_id=acc["id"])
         article_id = pipeline.create_article(
             account_id=acc["id"], title=topic_title, slot=slot,
             created_by=user["username"], topic_id=tid,
         )
         db.execute("UPDATE topics SET article_id=? WHERE id=?", (article_id, tid))
+        angle_extra = (body.get("angle_extra") or "").strip()
+        if angle_extra:
+            db.update("articles", article_id, {"extra": angle_extra})
 
         if body.get("async_mode"):
+
             # 立刻返回，前端直接跳稿子页看实时进度
             db.update("articles", article_id,
                       {"status": "generating", "stage": "queued"})
             pipeline.log_append(article_id, "已排队，开始生成…")
+            generation_extra = "\n\n".join(x for x in (
+                (body.get("extra") or "").strip(), angle_extra) if x)
             asyncio.create_task(_bg_generate(
-                article_id, (body.get("extra") or "").strip(), bool(body.get("humanize"))))
+                article_id, generation_extra, bool(body.get("humanize"))))
             return ok(article_id=article_id, async_mode=True)
 
+        generation_extra = "\n\n".join(x for x in (
+            (body.get("extra") or "").strip(), angle_extra) if x)
         result = await asyncio.to_thread(
             pipeline.run_generation, article_id,
-            extra=(body.get("extra") or "").strip(),
+            extra=generation_extra,
             humanize=bool(body.get("humanize")),
         )
     except (writer.LLMError, RuntimeError) as exc:
@@ -542,9 +582,12 @@ async def api_article_regenerate(article_id: int, request: Request):
         return redirect
     body = await request.json()
     try:
+        angle_extra = (body.get("angle_extra") or "").strip()
+        generation_extra = "\n\n".join(x for x in (
+            (body.get("extra") or "").strip(), angle_extra) if x)
         result = await asyncio.to_thread(
             pipeline.run_generation, article_id,
-            extra=(body.get("extra") or "").strip(),
+            extra=generation_extra,
             humanize=bool(body.get("humanize")))
     except writer.LLMError as exc:
         return fail(str(exc))
@@ -961,6 +1004,121 @@ async def api_characters_test(cid: int, request: Request):
               used_reference=bool(meta.get("used_reference")))
 
 
+# ---------------- 虚拟人物 · 图文生成（贴图号） ----------------
+
+async def _bg_charpost(pid: int, hint: str, account_id: int) -> None:
+    """后台跑一条图文生成：文案 → 画面 → 逐张出图。"""
+    acc = pipeline.get_account(account_id) if account_id else None
+    try:
+        await asyncio.to_thread(charposts.run_generation, pid, hint=hint, account=acc)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("人物图文生成失败 post=%s", pid)
+        try:
+            charposts._save(pid, status="failed", stage="failed",
+                            error=f"{type(exc).__name__}: {str(exc)[:200]}")
+            charposts._log(pid, f"生成失败：{type(exc).__name__}: {str(exc)[:160]}")
+        except Exception:  # noqa: BLE001
+            log.exception("写失败状态也失败了")
+
+
+@app.get("/api/characters/{cid}/posts")
+async def api_charposts_list(cid: int, request: Request):
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    return ok(posts=charposts.list_posts(cid, limit=30))
+
+
+@app.post("/api/characters/{cid}/posts")
+async def api_charposts_create(cid: int, request: Request):
+    """建一条图文记录并开始生成：{want, caption, hint, account_id, style}。"""
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    c = characters.get_character(cid)
+    if not c:
+        return fail("人物不存在")
+    body = await request.json()
+    try:
+        want = int(body.get("want") or 3)
+    except (TypeError, ValueError):
+        want = 3
+    want = max(charposts.MIN_IMAGES, min(want, charposts.MAX_IMAGES))
+    if not aigen.available()[0]:
+        return fail(aigen.available()[1] or "生图服务没配好，先去设置页配一下")
+    pid = charposts.create_post(
+        cid, want=want,
+        caption=(body.get("caption") or "").strip(),
+        account_id=int(body.get("account_id") or 0),
+        style=(body.get("style") or "").strip(),
+    )
+    asyncio.create_task(_bg_charpost(pid, (body.get("hint") or "").strip(),
+                                     int(body.get("account_id") or 0)))
+    return ok(id=pid, post=charposts.get_post(pid))
+
+
+@app.get("/api/charposts/{pid}")
+async def api_charpost_get(pid: int, request: Request):
+    """前端轮询进度用。"""
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    post = charposts.get_post(pid)
+    if not post:
+        return fail("记录不存在", 404)
+    return ok(post=post)
+
+
+@app.post("/api/charposts/{pid}/rerun")
+async def api_charpost_rerun(pid: int, request: Request):
+    """清空图片重跑（文案保留）。"""
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    post = charposts.get_post(pid)
+    if not post:
+        return fail("记录不存在", 404)
+    body = await request.json() if await request.body() else {}
+    charposts._save(pid, images="[]", scenes="[]", status="generating",
+                    stage="排队中", error="")
+    charposts._log(pid, "重新生成")
+    asyncio.create_task(_bg_charpost(pid, (body.get("hint") or "").strip(),
+                                     int(body.get("account_id") or post.get("account_id") or 0)))
+    return ok(id=pid, post=charposts.get_post(pid))
+
+
+@app.post("/api/charposts/{pid}/regen")
+async def api_charpost_regen_one(pid: int, request: Request):
+    """只重生成其中一张。"""
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    body = await request.json()
+    try:
+        index = int(body.get("index") or 0)
+    except (TypeError, ValueError):
+        return fail("index 不对")
+    post = charposts.get_post(pid)
+    if not post:
+        return fail("记录不存在", 404)
+    acc = pipeline.get_account(int(body.get("account_id") or post.get("account_id") or 0))
+    try:
+        img = await asyncio.to_thread(charposts.regen_image, pid, index, account=acc)
+    except Exception as exc:  # noqa: BLE001
+        log.exception("单张重生成失败")
+        return fail(str(exc), 500)
+    return ok(image=img, post=charposts.get_post(pid))
+
+
+@app.post("/api/charposts/{pid}/delete")
+async def api_charpost_delete(pid: int, request: Request):
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    charposts.delete_post(pid)
+    return ok()
+
+
 @app.post("/api/accounts")
 async def api_accounts_create(request: Request):
     user, redirect = guard(request)
@@ -1112,6 +1270,65 @@ async def api_drafts(request: Request, account_id: int | None = None, refresh: i
     except Exception as exc:  # noqa: BLE001
         return fail(str(exc), 500)
     return ok(**data)
+
+
+# --------------------------------------------------------------------------
+# 发布数据与内容复盘
+# --------------------------------------------------------------------------
+
+@app.get("/analytics", response_class=HTMLResponse)
+async def analytics_page(request: Request):
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    accounts = pipeline.list_accounts(platform="wechat")
+    return render_page(request, "analytics.html", user=user, active="analytics", accounts=accounts)
+
+
+@app.get("/api/analytics")
+async def api_analytics(request: Request, page: int = 1, page_size: int = 20,
+                        account_id: int | None = None, start: str | None = None,
+                        end: str | None = None):
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    if page < 1 or page_size < 1 or page_size > 100:
+        return fail("page 须≥1，page_size 须为 1–100")
+    try:
+        return ok(**analytics.list_rows(page, page_size, account_id, start, end))
+    except ValueError as exc:
+        return fail(str(exc))
+
+
+@app.get("/api/article/{article_id}/analytics")
+async def api_article_analytics(article_id: int, request: Request, snapshot_date: str | None = None):
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    try:
+        item = analytics.get(article_id, snapshot_date)
+    except ValueError as exc:
+        return fail(str(exc))
+    return ok(item=item)
+
+
+@app.post("/api/article/{article_id}/analytics")
+async def api_article_analytics_save(article_id: int, request: Request):
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return fail("请求内容须为 JSON 对象")
+        item = analytics.save(article_id, body, user.get("username", ""))
+    except LookupError as exc:
+        return fail(str(exc), 404)
+    except ValueError as exc:
+        return fail(str(exc))
+    except Exception as exc:  # noqa: BLE001
+        return fail(str(exc), 400)
+    return ok(item=item)
 
 
 # --------------------------------------------------------------------------

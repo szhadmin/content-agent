@@ -189,14 +189,18 @@ def image_quota(account: dict[str, Any]) -> int:
 
 
 def check_kwargs(account: dict[str, Any] | None) -> dict[str, Any]:
-    """按内容模式给自检换一套阈值。
-
-    人物日常的稿子是「几百字 + 几张图」，用长文那套 500 字下限/5-8 处加粗去卡它，
-    界面上会一直挂着自相矛盾的建议，等于噪音。
-    """
-    if account and (account.get("content_mode") or "article") == "photo":
-        return {"min_words": 20, "max_words": 600, "photo_mode": True}
-    return {}
+    """解析账号质量类型和可选阈值；兼容缺 preset_id 的历史账号。"""
+    from . import personas
+    account = account or {}
+    config = personas.quality_config(account)
+    profile = config.pop("profile")
+    kwargs: dict[str, Any] = {"profile": profile, **config}
+    if profile == "photo":
+        kwargs.update({"min_words": config.get("min_words", 20),
+                       "max_words": config.get("max_words", 600), "photo_mode": True})
+    elif profile == "local_history":
+        kwargs["local_history"] = True
+    return kwargs
 
 
 def account_theme(account: dict[str, Any]) -> str:
@@ -515,7 +519,7 @@ def _run_photo_mode(article_id: int, art: dict[str, Any], acc: dict[str, Any],
     title = data["title"] or topic_text
     digest = data["digest"]
     result = checks.run_checks(title, digest, markdown, data["keywords"] or [],
-                               min_words=20, max_words=600, photo_mode=True)
+                               **check_kwargs(acc))
     theme = account_theme(acc)
     html = render.render_markdown(markdown, theme=theme,
                                   font_size=(db.get_setting("font_size") or "medium"))
@@ -572,20 +576,28 @@ def run_generation(article_id: int, *, extra: str = "", humanize: bool = False,
     digest = data["digest"]
     kw = data["keywords"] or ((topic_row or {}).get("keywords") or [])
 
-    # 标题不合「反问 + 结论 / ≤15 字」时，让模型重拟一批挑一个，别让规范靠自觉
-    if checks.title_length(title) > 15 or "？" not in title and "?" not in title:
+    # 标题生成与质检共享账号规则，不能将旧账号统一强套 ≤15 字反问句。
+    qkwargs = check_kwargs(acc)
+    profile = qkwargs.get("profile", "article")
+    title_min = qkwargs.get("title_min", 0)
+    title_max = qkwargs.get("title_max", 15)
+    needs_question = profile == "article"
+    invalid_title = (checks.title_length(title) < title_min or
+                     checks.title_length(title) > title_max or
+                     (needs_question and "？" not in title and "?" not in title))
+    if invalid_title:
         try:
             log_append(article_id, f"标题不合规范（{title}），重新拟标题")
             for cand in writer.suggest_titles(markdown):
-                if "？" in cand or "?" in cand:
-                    if checks.title_length(cand) <= 15:
-                        title = cand
-                        log_append(article_id, f"改用标题：{cand}")
-                        break
+                clen = checks.title_length(cand)
+                if title_min <= clen <= title_max and (not needs_question or "？" in cand or "?" in cand):
+                    title = cand
+                    log_append(article_id, f"改用标题：{cand}")
+                    break
         except writer.LLMError as exc:
             log_append(article_id, f"重拟标题失败（保留原题）：{exc}")
 
-    result = checks.run_checks(title, digest, markdown, kw)
+    result = checks.run_checks(title, digest, markdown, kw, **qkwargs)
     log_append(article_id, f"正文 {result['words']} 汉字，标签 {result['tags_count']} 个，"
                            f"加粗 {result['structure']['bold']} 处")
 
@@ -642,7 +654,7 @@ def rerender(article_id: int) -> dict[str, Any]:
         font_size=(db.get_setting("font_size") or "medium"),
     )
     checks_out = checks.run_checks(art.get("title") or "", art.get("digest") or "",
-                                   art.get("markdown") or "", None)
+                                   art.get("markdown") or "", None, **check_kwargs(acc))
     return save_article(article_id, html=html, checks=checks_out)
 
 
@@ -764,7 +776,7 @@ def push_draft(article_id: int) -> dict[str, Any]:
     invalidate_drafts(acc["id"])
     day = (art.get("created_at") or db.now())[:10]
     topics.remember(day, art.get("slot") or "extra", art.get("title") or "",
-                    source="manual", article_id=article_id)
+                    source="manual", article_id=article_id, account_id=acc["id"])
     return {"media_id": media_id, "thumb_media_id": thumb, "verify": verify}
 
 

@@ -35,13 +35,13 @@
   <div>
     <div class="card">
       <label class="f"><span>标题（≤15 字最好，「反问 + 结论」）</span>
-        <input type="text" id="f-title" value="{{ article.title }}" />
+        <input type="text" id="f-title" value="{{ article.title }}" maxlength="80" aria-describedby="title-count" />
       </label>
       <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;align-items:center">
         <span class="note" id="title-count"></span>
         <button id="btn-titles" type="button" class="mini">让模型起 6 个标题</button>
       </div>
-      <div id="title-suggest" style="margin-bottom:12px"></div>
+      <div id="title-suggest" class="title-suggest-list" role="group" aria-label="标题草案" style="margin-bottom:12px"></div>
 
       <label class="f"><span>摘要 digest</span>
         <textarea id="f-digest" rows="2">{{ article.digest }}</textarea>
@@ -51,7 +51,8 @@
       </label>
 
       <label class="f" style="margin-bottom:6px"><span>正文 Markdown</span>
-        <textarea id="f-markdown" rows="26" class="mono">{{ article.markdown }}</textarea>
+        <textarea id="f-markdown" rows="26" class="mono" aria-describedby="editor-help">{{ article.markdown }}</textarea>
+        <span id="editor-help" class="note">Markdown 正文；保存后刷新右侧预览，自检问题可点选定位。</span>
       </label>
 
       <div class="btnrow">
@@ -122,7 +123,8 @@
 
     <div class="card tight">
       <h2 style="margin-bottom:10px">自检</h2>
-      <div id="checks"><div class="empty" style="padding:14px">刷新预览后出结果</div></div>
+      <div id="checks" aria-live="polite"><div class="empty" style="padding:14px">刷新预览后出结果</div></div>
+      <p class="note check-hint">选择一条问题可跳到正文中相近位置；定位不到时会把光标放在正文开头。</p>
     </div>
 
     <div class="card tight">
@@ -329,7 +331,7 @@ function renderChecks(c, info, blockers, pending) {
   </div>`;
   if (bad.length) {
     h += '<div class="alert err" style="font-size:12.5px;margin-bottom:8px"><b>必须处理</b><ul class="list">'
-      + bad.map(x => `<li>${esc(x)}</li>`).join('') + '</ul></div>';
+      + bad.map(x => `<li><button type="button" class="check-jump" data-issue="${esc(x)}">${esc(x)}<span aria-hidden="true"> · 定位</span></button></li>`).join('') + '</ul></div>';
   } else {
     h += '<div class="alert ok" style="font-size:12.5px;margin-bottom:8px">可以提交草稿（硬指标全过）</div>';
   }
@@ -347,6 +349,20 @@ function renderChecks(c, info, blockers, pending) {
       ${info.mmbiz_img} 张已是微信图 · class ${info.class_count} · style 块 ${info.style_block} · h1 ${info.h1}</div>`;
   }
   $('#checks').innerHTML = h;
+  $$('.check-jump', $('#checks')).forEach(btn => btn.addEventListener('click', () => {
+    const issue = btn.dataset.issue || '';
+    const terms = issue.match(/[\u4e00-\u9fff]{2,}|[A-Za-z0-9_]{3,}/g) || [];
+    const text = md.value;
+    const pos = terms.map(term => text.indexOf(term)).find(i => i >= 0);
+    md.focus();
+    md.setSelectionRange(pos >= 0 ? pos : 0, pos >= 0 ? pos : 0);
+    const before = text.slice(0, pos >= 0 ? pos : 0);
+    const line = before.split('\n').length;
+    const lineHeight = parseFloat(getComputedStyle(md).lineHeight) || 22;
+    md.scrollTop = Math.max(0, (line - 3) * lineHeight);
+    md.closest('.card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    toast(pos >= 0 ? `已定位到第 ${line} 行附近` : '未找到对应原文，光标已移至开头', pos >= 0 ? 'ok' : '');
+  }));
 }
 
 /* ---------------- 配图区：改图注 / 换一张 / 移除 / 拖拽排序 ---------------- */
@@ -627,11 +643,12 @@ $('#btn-titles').addEventListener('click', async (e) => {
   busy(btn, true, '想标题…');
   try {
     const r = await api(`/api/article/${AID}/titles`, {});
-    $('#title-suggest').innerHTML = r.titles.map(t =>
-      `<div data-title="${esc(t)}" class="sugtitle">${esc(t)}</div>`).join('');
+    $('#title-suggest').innerHTML = r.titles.map((t, i) =>
+      `<button data-title="${esc(t)}" class="sugtitle" type="button"><span class="sugtitle-num">${i + 1}</span><span>${esc(t)}</span><span class="sugtitle-use">采用</span></button>`).join('');
     $$('[data-title]').forEach(el => el.addEventListener('click', () => {
       $('#f-title').value = el.dataset.title;
       titleCount(); dirty = true;
+      $('#f-title').focus();
       $('#title-suggest').innerHTML = '';
     }));
   } catch (err) { toast(err.message, 'err'); }

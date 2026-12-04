@@ -216,7 +216,10 @@ PERSONA_PRESETS: list[dict[str, Any]] = [
             "6. 结尾必须是一句问本地人的具体问题（问地名、问姓氏、问老照片），不写「你怎么看」。\n"
             "7. 忌：千年古县 / 人杰地灵 / 物华天宝 / 欢迎来到美丽的 ××；不把外地风景当会同发；不编皇帝到过、神仙留脚印（要写就标传说）；不写成旅游软文或招商稿。\n"
             "8. 标题 15-22 字、必含地名或姓氏、不用成语；副标题给一句更硬的结论。\n"
-            "9. 涉及民族、宗族、匪患、革命史只写史料，不站队、不戏说、不美化。"
+            "9. 涉及民族、宗族、匪患、革命史只写史料，不站队、不戏说、不美化。\n"
+            "10. 热点稿只在能和会同地方记忆、史料、人物或读者日常建立真实联系时切入；先写本地人的疑问，再解释热点与会同的关联。无真实关联就建议不蹭。\n"
+            "11. 热点事实须区分已核实、当事方说法和待考；写明来源与时间。爆款参照只拆开头、节奏、结构、互动，不复制标题、句子和独特表达。\n"
+            "12. 公众号版式要适配手机：短段、克制小标题、重点句少量加粗；正文以实物/史料起笔、档案腔和土话腔交替，结尾问一个具体本地问题。"
         ),
     },
     {
@@ -280,6 +283,88 @@ PERSONA_PRESETS: list[dict[str, Any]] = [
 ]
 
 PRESET_BY_ID = {p["id"]: p for p in PERSONA_PRESETS}
+
+# Stable quality-profile identifiers are deliberately separate from preset_id:
+# older account databases may not persist preset_id, while persona/style_prompt do.
+QUALITY_PROFILES: dict[str, dict[str, Any]] = {
+    "local_history": {"title_min": 15, "title_max": 22, "title_requires_local_term": True},
+    "photo": {"title_min": 0, "title_max": 30, "photo_mode": True},
+    "review": {"title_min": 0, "title_max": 30},
+    "article": {"title_min": 0, "title_max": 15},
+}
+
+
+def quality_profile(account: dict[str, Any] | None) -> str:
+    """识别稿件规则类型；不依赖账号名称或数据库 preset_id 单一字段。
+
+    优先级：显式 quality_profile/content_type → 已知 preset → 人设/规范/领域文本
+    语义线索 → 传统长文默认。旧库只有 persona/style_prompt 的账号也可识别。
+    """
+    account = account or {}
+    explicit = str(account.get("quality_profile") or account.get("content_type") or "").strip().lower()
+    if not explicit:
+        import json
+        raw_config = account.get("quality_config") or account.get("writing_rules")
+        if isinstance(raw_config, str):
+            try:
+                raw_config = json.loads(raw_config)
+            except (TypeError, ValueError):
+                raw_config = {}
+        if isinstance(raw_config, dict):
+            explicit = str(raw_config.get("profile") or "").strip().lower()
+    aliases = {"history": "local_history", "huitong": "local_history", "photo": "photo",
+               "review": "review", "article": "article", "local_history": "local_history"}
+    if explicit in aliases:
+        return aliases[explicit]
+    if str(account.get("content_mode") or "").strip().lower() == "photo":
+        return "photo"
+    preset = PRESET_BY_ID.get(str(account.get("preset_id") or "").strip())
+    if preset:
+        if preset.get("id") == "huitong":
+            return "local_history"
+        if preset.get("id") == "history":
+            return "local_history"
+        if preset.get("id") in {"food", "beauty", "fashion", "car", "travel", "dianping"}:
+            return "review"
+    evidence = " ".join(str(account.get(k) or "") for k in
+                         ("persona", "style_prompt", "topic_domain", "note", "alias")).lower()
+    if any(term in evidence for term in ("地方史", "地方历史", "县志", "族谱", "村名", "地名志", "姓氏迁徙")):
+        return "local_history"
+    if any(term in evidence for term in ("探店", "口感", "肤质", "穿搭", "试驾", "旅行攻略", "真实使用感")):
+        return "review"
+    return "article"
+
+
+def quality_config(account: dict[str, Any] | None) -> dict[str, Any]:
+    """从 profile 与旧/新账号可选覆写项合成运行时质检配置。"""
+    account = account or {}
+    profile = quality_profile(account)
+    config = dict(QUALITY_PROFILES[profile])
+    # 可由旧库已有的任意 JSON config 字段承载，不要求数据库迁移；
+    # 独立字段也兼容未来配置页直接保存的形态。
+    import json
+    raw = account.get("quality_config") or account.get("writing_rules")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            raw = {}
+    if isinstance(raw, dict):
+        config.update({k: v for k, v in raw.items() if k in
+                       {"title_min", "title_max", "title_requires_local_term", "min_words", "max_words", "local_terms"}})
+    # 兼容旧账号：style_prompt 往往是唯一可持久化的定制规则字段。
+    style = str(account.get("style_prompt") or "")
+    match = __import__("re").search(r"标题[^\n]{0,24}?(\d{1,2})\s*[-–~至到]\s*(\d{1,2})\s*字", style)
+    if match:
+        config["title_min"], config["title_max"] = int(match.group(1)), int(match.group(2))
+    for key in ("title_min", "title_max", "min_words", "max_words"):
+        if account.get(key) not in (None, ""):
+            try:
+                config[key] = int(account[key])
+            except (TypeError, ValueError):
+                pass
+    config["profile"] = profile
+    return config
 
 
 def get_preset(pid: str | None) -> dict[str, Any] | None:

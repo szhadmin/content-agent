@@ -3,9 +3,9 @@
 一句话判准：**这条能不能让两个普通人在群里吵起来？**
 热度是基数，争议才是驱动力。
 
-五维（满分 100）：
-    H 热度基数 25 / V 时效增速 15 / C 争议度 30 / R 代入感 10 / K 传播钩子 10 / S 安全余量 10
-    total = H + V + C + R + K + S
+多维（满分 100）：
+    H 热度 20 / V 时效 12 / C 争议 25 / R 代入感 10 / K 传播钩子 10 / S 安全余量 8 / F 领域贴合 15
+    total = H + V + C + R + K + S + F
 
 设计取舍：
   · H/R/K/S 用确定性规则算，不让模型编数字（技能里「每维必须写依据」的落地方式）
@@ -181,6 +181,17 @@ def merge_same_event(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 if s not in srcs:
                     srcs.append(s)
         head["sources"] = srcs
+        # Preserve per-source heat provenance; a merged estimate must never
+        # relabel the representative as an observed platform metric.
+        heat_records = []
+        for g in group:
+            heat_records.append({
+                "source": g.get("source") or ((g.get("sources") or [""])[0]),
+                "rank": g.get("rank"), "num": g.get("num"),
+                "heat_kind": g.get("heat_kind") or ("observed" if g.get("source") == "weibo" else "unknown"),
+                "heat_label": g.get("heat_label") or ("微博榜单实测热度值" if g.get("source") == "weibo" else "热度口径待确认"),
+            })
+        head["heat_records"] = heat_records
         out.append(head)
     return out
 
@@ -359,7 +370,7 @@ def score_S(item: dict[str, Any]) -> tuple[int, str]:
 # C 争议度：四问，必须给依据
 # --------------------------------------------------------------------------
 
-CONTROVERSY_PROMPT = """你在给微博热搜做「争议度」评估。这是选题打分里权重最高的一维（30 分）。
+CONTROVERSY_PROMPT = """你在给多平台热点做「争议度」评估。这是选题打分里权重最高的一维（30 分）。
 
 对每个词条回答四个问题，**每问都必须落到具体依据上，写不出依据就给 0 分**：
 
@@ -396,7 +407,8 @@ def score_C(items: list[dict[str, Any]], use_llm: bool = True) -> dict[str, dict
         from . import writer
 
         lines = "\n".join(
-            f"- {it['word']} | {it.get('num') or 0:,} | {it.get('label') or '—'} | "
+            f"- {it['word']} | {it.get('heat_label') or ('微博榜单实测值' if it.get('source') == 'weibo' else '热度口径待确认')} "
+            f"| {it.get('num') or 0:,} | {it.get('label') or '—'} | "
             f"{'新' if it.get('is_new') else '—'}"
             for it in top)
         try:
@@ -446,7 +458,7 @@ def score_C(items: list[dict[str, Any]], use_llm: bool = True) -> dict[str, dict
 # --------------------------------------------------------------------------
 
 def score_all(items: list[dict[str, Any]], *, use_llm: bool = True,
-              probed: bool = False) -> dict[str, Any]:
+              probed: bool = False, domain: str = "") -> dict[str, Any]:
     """对全部候选打分。返回 {ranked, excluded, snapshot_size}。"""
     prev_snap = load_snapshot()
     now = datetime.now()
@@ -461,13 +473,44 @@ def score_all(items: list[dict[str, Any]], *, use_llm: bool = True,
             kept.append(it)
 
     kept = merge_same_event(kept)
+    domain_terms = [x.strip().lower() for x in re.split(r"[,，、/|\\s]+", domain or "") if len(x.strip()) >= 2]
+    for it in kept:
+        word = (it.get("word") or "").lower()
+        sources = it.get("sources") or ([it.get("source")] if it.get("source") else [])
+        fit_terms = [term for term in domain_terms if term in word]
+        # 直接词面关联优先；领域语义只作为小幅辅助，避免仅因宽泛分类虚高。
+        fit_score = min(15, 5 * len(fit_terms))
+        if not fit_score and domain:
+            try:
+                from .topics import category_for_domain, classify_category
+                domain_category = category_for_domain(domain)
+                item_category = it.get("category") or classify_category(it.get("word") or "")
+                if domain_category and domain_category == item_category:
+                    fit_score = 5
+                    fit_terms = [f"分类匹配:{domain_category}"]
+            except Exception:  # noqa: BLE001 - 分类仅提供辅助信号
+                pass
+        it["fit_terms"] = fit_terms
+        it["fit_score"] = fit_score
+        it["sources"] = sources
     c_map = score_C(kept, use_llm=use_llm)
 
     ranked: list[dict[str, Any]] = []
     for it in kept:
         prev = prev_snap.get(it.get("word") or "")
         h, h_why = score_H(it.get("num") or 0)
-        v, v_why = score_V(it, prev, now)
+        heat_kind = it.get("heat_kind")
+        if heat_kind == "estimated_rank" or it.get("heat_is_estimate"):
+            h = round(h * 0.4)
+            h_why += "；来源仅提供榜单名次，估算热度按 40% 计入"
+        elif heat_kind == "rank_only" or (not it.get("num") and it.get("source") not in (None, "weibo")):
+            h = 0
+            h_why = "只有榜单名次，无热度值"
+        v_raw, v_why = score_V(it, prev, now)
+        # Aging can subtract points below zero; normalize the V dimension to
+        # its documented 0–15 range before scaling, so the shown components sum
+        # exactly to the 100-point total.
+        v = max(0, min(15, v_raw))
         r, r_why = score_R(it)
         k, k_why = score_K(it)
         s, s_why = score_S(it)
@@ -478,10 +521,27 @@ def score_all(items: list[dict[str, Any]], *, use_llm: bool = True,
         if not probed and c > C_CAP_NO_PROBE:
             c = C_CAP_NO_PROBE
             capped = True
-        total = max(0, h + v + c + r + k + s)
+        fit_score = int(it.get("fit_score") or 0)
+        # Scale each raw component to its declared share. Component caps now sum
+        # exactly to 100: H20/V12/C25/R10/K10/S8/F15.
+        dims = {
+            "H": round(h * 20 / 25),
+            "V": round(v * 12 / 15),
+            "C": round(c * 25 / 30),
+            "R": r,
+            "K": k,
+            "S": round(s * 8 / 10),
+            "F": fit_score,
+        }
+        # Clamp both displayed components and the final total. V can be negative
+        # when a topic has aged out; otherwise the purported 100-point scale could
+        # become negative even though total was described as non-negative.
+        total = max(0, min(100, sum(dims.values())))
         ranked.append({
+            "fit_score": fit_score,
+            "fit_terms": it.get("fit_terms") or [],
             **it,
-            "dims": {"H": h, "V": v, "C": c, "R": r, "K": k, "S": s},
+            "dims": dims,
             "why": {"H": h_why, "V": v_why, "C": c_info["evidence"], "R": r_why,
                     "K": k_why, "S": s_why},
             "c_parts": c_info["parts"],
@@ -527,10 +587,13 @@ def decision_card(ranked: list[dict[str, Any]], excluded: list[dict[str, str]],
         if srcs:
             src_txt = f"  来源: {'+'.join(srcs)}" + ("（多源共现）" if len(srcs) > 1 else "") + "\n"
         body.append(
-            f"RANK{i} 《{it['word']}》 num={it.get('num') or 0:,} rank={it.get('rank')} "
+            f"RANK{i} 《{it['word']}》 num={it.get('num') or 0:,} "
+            f"heat={it.get('heat_label') or ('微博榜单实测值' if it.get('source') == 'weibo' else '热度口径待确认')} "
+            f"rank={it.get('rank')} "
+            f"FIT+{it.get('fit_score', 0)} terms={','.join(it.get('fit_terms') or []) or '—'} "
             f"label={it.get('label') or '—'} is_new={1 if it.get('is_new') else 0}\n"
             + src_txt
-            + f"  H{d['H']} V{d['V']} C{d['C']} R{d['R']} K{d['K']} S{d['S']} "
+            + f"  H{d['H']} V{d['V']} C{d['C']} R{d['R']} K{d['K']} S{d['S']} F{d['F']} "
             f"→ TOTAL {it['total']} [{it['grade']}]\n"
             + (f"  相关词条: {' '.join(it['related'])}（同一事件，已合并）\n" if it.get("related") else "")
             + f"  争议实况: {it['why']['C'] or '—'}\n"
@@ -540,11 +603,15 @@ def decision_card(ranked: list[dict[str, Any]], excluded: list[dict[str, str]],
         body.append("硬排除: " + " / ".join(f"{e['word']}({e['reason']})" for e in excluded[:8]))
     tail = (f"DECISION: 采用 RANK1《{picked['word']}》，轴心「{picked.get('axis') or '待定'}」"
             if picked else "DECISION: 今日无合规可写热点（全部低于阈值）")
+    if ranked:
+        fit_summary = " / ".join(
+            f"{x.get('word','')}(+{x.get('fit_score', 0)})" for x in ranked[:5])
+        body.append("领域贴合加分：" + fit_summary)
     return "\n".join(head + [""] + body + [""] + [tail])
 
 
 def pick(items: list[dict[str, Any]], *, slot: str = "auto", use_llm: bool = True,
-         probed: bool = False, source_line: str = "") -> dict[str, Any]:
+         probed: bool = False, source_line: str = "", domain: str = "") -> dict[str, Any]:
     """主入口：打分 → 排序 → 取一条。
 
     选题取舍原则（宁可出稿，不许空档）：优中选优，差中选优。
@@ -555,7 +622,7 @@ def pick(items: list[dict[str, Any]], *, slot: str = "auto", use_llm: bool = Tru
          那种情况是真的没得写，不是分低
     """
     save_snapshot(items)
-    result = score_all(items, use_llm=use_llm, probed=probed)
+    result = score_all(items, use_llm=use_llm, probed=probed, domain=domain)
     ranked = result["ranked"]
 
     picked: dict[str, Any] | None = None

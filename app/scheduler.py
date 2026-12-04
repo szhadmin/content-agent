@@ -15,8 +15,9 @@ from . import pipeline, topic_score, topics
 log = logging.getLogger("scheduler")
 
 _running: set[int] = set()
-# 同一天同一档位只允许一条任务在跑（见 run_schedule 里的说明）
-_running_slots: set[tuple[str, str]] = set()
+# 同一天同一档位只允许一条任务在跑。键里必须带 account_id：
+# 两个账号可以配同一个时段（都 08:00 morning），那是各出一篇，不是重复。
+_running_slots: set[tuple[str, str, int]] = set()
 
 # 生成卡住多久算失败（分钟）。生图/模型偶尔会挂死：连接不断但不返回，
 # 线程就卡在那儿，文章永远停在 generating，用户看到的就是「生成不了」。
@@ -94,10 +95,12 @@ def run_schedule(schedule: dict[str, Any]) -> dict[str, Any]:
     sid = schedule["id"]
     if sid in _running:
         return {"skipped": True}
-    # 同一档位（同一天同一个 slot）只允许一条在跑。
+    acc_id = int(schedule.get("account_id") or 0)
+    # 同一档位（同一天 + 同账号 + 同 slot）只允许一条在跑。
     # 否则「自动触发」和「手动点运行」会同时进去：两边都还没写 topics 记录，
     # slot_has_article 都返回 False，于是同一档位出两篇稿（12-01 就这样重复过）。
-    slot_key = (db.today(), str(schedule.get("slot") or ""))
+    # 注意带 account_id：两个号配同一时段是正常需求，不能互相挡。
+    slot_key = (db.today(), str(schedule.get("slot") or ""), acc_id)
     if slot_key in _running_slots:
         log.info("档位 %s 正在生成，跳过任务「%s」", slot_key, schedule.get("name"))
         return {"skipped": True, "reason": "同一档位正在生成中"}
@@ -109,10 +112,10 @@ def run_schedule(schedule: dict[str, Any]) -> dict[str, Any]:
         "log": f"定时任务「{schedule['name']}」开始", "started_at": started,
     })
     try:
-        acc_id = schedule["account_id"]
         day = db.today()
-        if topics.slot_has_article(day, schedule["slot"]):
-            msg = f"{day} 的 {schedule['slot']} 档已有记录，跳过"
+        # 按账号判重：同一天同一档，A 号出了稿不该影响 B 号
+        if topics.slot_has_article(day, schedule["slot"], acc_id):
+            msg = f"{day} 的 {schedule['slot']} 档（账号 {acc_id}）已有记录，跳过"
             db.update("jobs", job_id, {"status": "success", "log": msg, "finished_at": db.now()})
             db.update("schedules", sid, {"last_run": db.now()})
             return {"skipped": True, "reason": msg}
@@ -122,8 +125,10 @@ def run_schedule(schedule: dict[str, Any]) -> dict[str, Any]:
         cands = topics.candidates(25)
         if not cands:
             raise RuntimeError("热搜抓取失败，三级降级都没有拿到候选")
-        scored = topic_score.pick(cands, slot=schedule["slot"],
-                                  source_line=f"weibo 主榜 {len(cands)} 条")
+        scored = topic_score.pick(
+            cands, slot=schedule["slot"],
+            source_line=f"{'+'.join(topics.enabled_sources())} 榜单 {len(cands)} 条",
+            domain=(pipeline.get_account(acc_id).get("topic_domain") or ""))
         picked = scored["item"]
         card = scored["card"]
         db.update("jobs", job_id, {"log": card})
@@ -141,6 +146,7 @@ def run_schedule(schedule: dict[str, Any]) -> dict[str, Any]:
             score=int(picked.get("total") or 0),
             axis=scored.get("axis") or "",
             decision_reason=selection,
+            account_id=acc_id,
         )
         db.update("jobs", job_id,
                   {"log": f"选题：{picked['word']}（{scored['total']} 分 [{scored['grade']}]"

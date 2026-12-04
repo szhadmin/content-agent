@@ -93,6 +93,24 @@ CREATE TABLE IF NOT EXISTS articles (
 );
 CREATE INDEX IF NOT EXISTS idx_articles_status ON articles(status, created_at);
 
+CREATE TABLE IF NOT EXISTS article_analytics (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    article_id          INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+    snapshot_date       TEXT NOT NULL,
+    read_count          INTEGER,
+    share_count         INTEGER,
+    like_count          INTEGER,
+    comment_count       INTEGER,
+    favorite_count      INTEGER,
+    favorite_save_count INTEGER,
+    read_complete_rate  REAL,
+    notes               TEXT NOT NULL DEFAULT '',
+    updated_at          TEXT NOT NULL,
+    updated_by          TEXT NOT NULL DEFAULT '',
+    UNIQUE(article_id, snapshot_date)
+);
+CREATE INDEX IF NOT EXISTS idx_article_analytics_date ON article_analytics(snapshot_date, article_id);
+
 CREATE TABLE IF NOT EXISTS jobs (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     kind        TEXT NOT NULL,
@@ -129,6 +147,27 @@ CREATE TABLE IF NOT EXISTS characters (
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL
 );
+
+-- 虚拟人物的「图文生成记录」（贴图号用）：一段文案 + N 张同一个人的图。
+-- 不绑文章、不投递，独立成记录，能回看、能单张重生成。
+CREATE TABLE IF NOT EXISTS char_posts (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    character_id INTEGER NOT NULL,
+    account_id   INTEGER NOT NULL DEFAULT 0,
+    title        TEXT NOT NULL DEFAULT '',
+    caption      TEXT NOT NULL DEFAULT '',
+    want         INTEGER NOT NULL DEFAULT 3,
+    style        TEXT NOT NULL DEFAULT '',
+    images       TEXT NOT NULL DEFAULT '[]',  -- JSON: [{url, scene, shot, action, ...}]
+    scenes       TEXT NOT NULL DEFAULT '[]',  -- JSON: 拆出来的画面清单
+    status       TEXT NOT NULL DEFAULT 'generating',
+    stage        TEXT NOT NULL DEFAULT '',
+    log          TEXT NOT NULL DEFAULT '',
+    error        TEXT NOT NULL DEFAULT '',
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_char_posts ON char_posts(character_id, id);
 """
 
 
@@ -183,6 +222,9 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
             "score": "INTEGER NOT NULL DEFAULT 0",
             "axis": "TEXT NOT NULL DEFAULT ''",
             "decision_reason": "TEXT NOT NULL DEFAULT ''",
+            # 选题属于哪个账号：两个号可以配同一时段，档位去重必须按账号分开，
+            # 否则先跑完的号会把同一 slot 另一个号挤掉（12-02 只出了一个号）
+            "account_id": "INTEGER",
         },
         # 每个账号自己的人设、写作规范、排版主题、配图数量、选题领域、平台
         "accounts": {
@@ -217,6 +259,14 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
             "UPDATE articles SET platform=COALESCE("
             "(SELECT a.platform FROM accounts a WHERE a.id=articles.account_id), 'wechat') "
             "WHERE platform='' OR platform IS NULL"
+        )
+
+    # 老库补 topics.account_id：从它关联的稿子回填，不然档位判重会认不出「这个号今天出过了」
+    if ("topics", "account_id") in added:
+        conn.execute(
+            "UPDATE topics SET account_id=("
+            "SELECT ar.account_id FROM articles ar WHERE ar.id=topics.article_id) "
+            "WHERE account_id IS NULL AND article_id IS NOT NULL"
         )
 
 

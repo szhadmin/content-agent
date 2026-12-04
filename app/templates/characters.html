@@ -58,6 +58,42 @@
           <button class="btn ghost sm js-test">试生成</button>
         </div>
         <div class="js-testout"></div>
+
+        <div class="post-panel">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <button class="btn ghost sm js-post-toggle" type="button">生成图文（贴图号）</button>
+            <span class="hint js-post-count">生成记录加载中…</span>
+          </div>
+          <div class="js-post-wrap" style="display:none">
+            <div class="post-form">
+              <label class="f"><span>文案（留空就让模型按人物设定写）</span>
+                <textarea class="js-post-caption"
+                  placeholder="留空自动写一段第一人称文案；也可以自己贴，图会按文案里的场景来配"></textarea>
+              </label>
+              <div class="post-row">
+                <label class="f"><span>图片数量</span>
+                  <select class="js-post-want">
+                    <option value="1">1 张</option>
+                    <option value="2">2 张</option>
+                    <option value="3" selected>3 张</option>
+                    <option value="4">4 张</option>
+                    <option value="5">5 张</option>
+                    <option value="6">6 张</option>
+                    <option value="7">7 张</option>
+                    <option value="8">8 张</option>
+                    <option value="9">9 张</option>
+                  </select>
+                </label>
+                <label class="f"><span>题材方向（选填）</span>
+                  <input type="text" class="js-post-hint" placeholder="比如：周末去菜市场" />
+                </label>
+                <button class="btn js-post-go" type="button">开始生成</button>
+              </div>
+              <div class="js-post-progress post-progress"></div>
+            </div>
+            <div class="js-post-list"><p class="post-empty">还没有生成记录。</p></div>
+          </div>
+        </div>
       </div>
       {% endfor %}
       {% if not chars %}
@@ -189,6 +225,90 @@ $('#f-ref').onchange = async (ev) => {
   }
 };
 
+/* ---------- 图文生成（贴图号） ---------- */
+const postTimers = {};
+
+function renderPosts(card, posts) {
+  const box = card.querySelector('.js-post-list');
+  const cnt = card.querySelector('.js-post-count');
+  if (!box) return;
+  if (cnt) cnt.textContent = posts.length ? `共 ${posts.length} 条生成记录` : '还没有生成记录';
+  if (!posts.length) {
+    box.innerHTML = '<p class="post-empty">还没有生成记录。选好数量点「开始生成」。</p>';
+    return;
+  }
+  box.innerHTML = posts.map(p => {
+    const imgs = (p.images || []).map((im, i) => `
+      <div class="post-shot">
+        <img src="${withPrefix(im.url)}" alt="第 ${i + 1} 张" loading="lazy" />
+        <div class="ops">
+          <button data-post-regen="${p.id}" data-index="${i}" type="button">换一张</button>
+        </div>
+      </div>`).join('');
+    const cap = p.caption
+      ? esc(p.caption)
+      : '<span class="hint">（没有文案）</span>';
+    const badge = p.status === 'generating' ? '生成中' : (p.status === 'failed' ? '失败' : '完成');
+    return `<div class="post-item">
+      <div class="ph">
+        <div>
+          <b>${esc(p.title || '未命名')}</b>
+          <div class="post-meta">${badge} · ${(p.images || []).length}/${p.want} 张 · ${fmtTime(p.created_at)}</div>
+        </div>
+        <div class="char-acts">
+          <button class="btn ghost sm" data-post-copy="${p.id}" type="button">复制文案</button>
+          <button class="btn ghost sm" data-post-rerun="${p.id}" type="button">重跑</button>
+          <button class="btn ghost sm" data-post-del="${p.id}" type="button">删除</button>
+        </div>
+      </div>
+      ${imgs ? `<div class="post-grid">${imgs}</div>` : ''}
+      <p class="post-cap">${cap}</p>
+      ${p.error ? `<p class="hint err">${esc(p.error)}</p>` : ''}
+    </div>`;
+  }).join('');
+}
+
+async function loadPosts(card, quiet) {
+  const cid = Number(card.dataset.id);
+  try {
+    const r = await api(`/api/characters/${cid}/posts`, undefined, 'GET');
+    renderPosts(card, r.posts || []);
+    return r.posts || [];
+  } catch (e) {
+    if (!quiet) toast(e.message || '读取生成记录失败', 'err');
+    return [];
+  }
+}
+
+function pollPost(card, pid) {
+  const prog = card.querySelector('.js-post-progress');
+  clearInterval(postTimers[pid]);
+  postTimers[pid] = setInterval(async () => {
+    try {
+      const r = await api(`/api/charposts/${pid}`, undefined, 'GET');
+      const p = r.post || {};
+      if (p.status === 'generating') {
+        if (prog) prog.textContent = p.stage || '生成中…';
+        return;
+      }
+      clearInterval(postTimers[pid]);
+      if (p.status === 'failed') {
+        if (prog) prog.textContent = '失败：' + (p.error || '');
+        toast(p.error || '生成失败', 'err');
+      } else {
+        if (prog) prog.textContent = `完成，${(p.images || []).length} 张`;
+        toast('生成完成');
+      }
+      loadPosts(card);
+    } catch (e) {
+      clearInterval(postTimers[pid]);
+    }
+  }, 2500);
+}
+
+/* 进页面先把各人物的记录条数读出来 */
+$$('.char-card').forEach(card => loadPosts(card, true));
+
 listEl.onclick = async (ev) => {
   const card = ev.target.closest('.char-card');
   if (!card) return;
@@ -263,6 +383,92 @@ listEl.onclick = async (ev) => {
       clearInterval(tick);
       busy(btn, false);
     }
+  }
+
+  /* ---------- 图文生成 ---------- */
+  if (ev.target.classList.contains('js-post-toggle')) {
+    const wrap = card.querySelector('.js-post-wrap');
+    const open = wrap.style.display !== 'none';
+    wrap.style.display = open ? 'none' : '';
+    if (!open) loadPosts(card, true);
+    return;
+  }
+
+  if (ev.target.classList.contains('js-post-go')) {
+    const btn = ev.target;
+    const caption = (card.querySelector('.js-post-caption').value || '').trim();
+    const want = Number(card.querySelector('.js-post-want').value || 3);
+    const hint = (card.querySelector('.js-post-hint').value || '').trim();
+    const prog = card.querySelector('.js-post-progress');
+    busy(btn, true, '提交中…');
+    try {
+      const r = await api(`/api/characters/${id}/posts`, { want, caption, hint });
+      const pid = (r.post && r.post.id) || r.id;
+      if (prog) prog.textContent = '已排队，正在写文案…';
+      toast(`已开始生成 ${want} 张`);
+      card.querySelector('.js-post-caption').value = '';
+      loadPosts(card, true);
+      if (pid) pollPost(card, pid);
+    } catch (e) {
+      toast(e.message || '提交失败', 'err');
+      if (prog) prog.textContent = '';
+    } finally {
+      busy(btn, false);
+    }
+    return;
+  }
+
+  if (ev.target.classList.contains('js-post-copy')) {
+    const item = ev.target.closest('.post-item');
+    const capEl = item && item.querySelector('.post-cap');
+    const text = capEl ? capEl.textContent : '';
+    if (!text) return toast('这条没有文案', 'err');
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('文案已复制');
+    } catch (e) {
+      toast('复制失败，手动选中复制一下', 'err');
+    }
+    return;
+  }
+
+  if (ev.target.classList.contains('js-post-rerun')) {
+    const pid = Number(ev.target.dataset.postRerun);
+    if (!confirm('重新生成这条的全部图片？（文案保留）')) return;
+    const btn = ev.target;
+    busy(btn, true, '重跑中…');
+    try {
+      await api(`/api/charposts/${pid}/rerun`, {});
+      toast('已重新排队');
+      pollPost(card, pid);
+    } catch (e) { toast(e.message || '重跑失败', 'err'); }
+    finally { busy(btn, false); }
+    return;
+  }
+
+  if (ev.target.classList.contains('js-post-del')) {
+    const pid = Number(ev.target.dataset.postDel);
+    if (!confirm('删除这条生成记录？（图片文件会留在 uploads 里）')) return;
+    try {
+      await api(`/api/charposts/${pid}/delete`, {});
+      toast('已删除');
+      loadPosts(card, true);
+    } catch (e) { toast(e.message || '删除失败', 'err'); }
+    return;
+  }
+
+  if (ev.target.classList.contains('js-post-regen')) {
+    const pid = Number(ev.target.dataset.postRegen);
+    const index = Number(ev.target.dataset.index || 0);
+    const btn = ev.target;
+    busy(btn, true, '换图中…');
+    try {
+      await api(`/api/charposts/${pid}/regen`, { index });
+      toast('已换一张');
+      loadPosts(card, true);
+    } catch (e) { toast(e.message || '重生成失败', 'err'); }
+    finally { busy(btn, false); }
+    return;
   }
 };
 </script>
