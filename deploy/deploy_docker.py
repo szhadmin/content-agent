@@ -60,23 +60,46 @@ def build_tarball() -> bytes:
 
 class Remote:
     def __init__(self) -> None:
-        self.c = paramiko.SSHClient()
-        self.c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        self.c.connect(HOST, username=USER, password=PASSWORD, timeout=25, banner_timeout=40)
+        self.c: paramiko.SSHClient | None = None
+        self.connect()
+
+    def connect(self) -> None:
+        c = paramiko.SSHClient()
+        c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        c.connect(HOST, username=USER, password=PASSWORD, timeout=25, banner_timeout=40)
+        self.c = c
 
     def run(self, cmd: str, timeout: int = 300) -> str:
-        _, out, err = self.c.exec_command(cmd, timeout=timeout)
-        return (out.read().decode("utf-8", "replace")
-                + err.read().decode("utf-8", "replace")).strip()
+        """执行命令；连接断了就重连一次再试，别让整场部署卡死在一次网络抖动上。"""
+        assert self.c is not None
+        try:
+            _, out, err = self.c.exec_command(cmd, timeout=timeout)
+            return (out.read().decode("utf-8", "replace")
+                    + err.read().decode("utf-8", "replace")).strip()
+        except Exception:  # noqa: BLE001 - 通道断了：重连后重试一次
+            try:
+                self.c.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self.connect()
+            assert self.c is not None
+            _, out, err = self.c.exec_command(cmd, timeout=timeout)
+            return (out.read().decode("utf-8", "replace")
+                    + err.read().decode("utf-8", "replace")).strip()
 
     def put(self, data: bytes, remote: str) -> None:
+        assert self.c is not None
         sftp = self.c.open_sftp()
         with sftp.file(remote, "wb") as f:
             f.write(data)
         sftp.close()
 
     def close(self) -> None:
-        self.c.close()
+        try:
+            if self.c:
+                self.c.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def main() -> None:
@@ -103,14 +126,28 @@ def main() -> None:
                   "--build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple "
                   "> /tmp/wxwb-build.log 2>&1 & echo started")
             deadline = time.time() + 1200
+            tail = ""
             while time.time() < deadline:
                 time.sleep(10)
-                alive = r.run("pgrep -f 'docker compose build' | head -1")
-                if not alive:
+                try:
+                    tail = r.run("tail -c 1500 /tmp/wxwb-build.log")
+                    alive = r.run("pgrep -f 'docker compose build' | head -1")
+                except Exception as exc:  # noqa: BLE001 - run() 已经重连过还失败，就再等
+                    print(f"      (连接抖动，继续等：{type(exc).__name__})")
+                    continue
+                # 以日志里出现构建完成的字样为准，pgrep 只作辅助：
+                # 上一版只靠 pgrep，SSH 一断就误判「已结束」直接跳过了 up -d
+                if "wxwb  Built" in tail or "writing image" in tail or "naming to" in tail:
                     break
-            log = r.run("tail -12 /tmp/wxwb-build.log")
-            print("      " + log.replace("\n", "\n      "))
-            if "ERROR" in log.upper() or "failed to solve" in log.lower():
+                if "ERROR" in tail.upper() or "failed to solve" in tail.lower():
+                    break
+                if not alive and "Built" not in tail:
+                    # 进程没了但日志没写完，给最后几秒缓冲再判
+                    time.sleep(3)
+                    tail = r.run("tail -c 1500 /tmp/wxwb-build.log")
+                    break
+            print("      " + tail[-800:].replace("\n", "\n      "))
+            if "ERROR" in tail.upper() or "failed to solve" in tail.lower():
                 raise SystemExit("构建失败，看上面的日志")
 
         print("[3/4] 重启容器")

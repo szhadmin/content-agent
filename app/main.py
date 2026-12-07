@@ -51,6 +51,9 @@ def seed_defaults() -> None:
         db.set_setting("word_min", 500)
     if db.get_setting("word_max") is None:
         db.set_setting("word_max", 800)
+    # 定时任务生成完是否再走一遍「去 AI 味」改写（默认开）
+    if db.get_setting("humanize_schedule") is None:
+        db.set_setting("humanize_schedule", 1)
 
 
 @asynccontextmanager
@@ -1354,6 +1357,7 @@ async def settings_page(request: Request):
         cover_max_chars=db.get_setting("cover_max_chars") or 10,
         word_min=db.get_setting("word_min") or 500,
         word_max=db.get_setting("word_max") or 800,
+        humanize_schedule=bool(db.get_setting("humanize_schedule", 1)),
         images_per_article=db.get_setting("images_per_article") or 4,
         max_data_images=db.get_setting("max_data_images", 1),
         image_rank_by_model=db.get_setting("image_rank_by_model", True),
@@ -1417,6 +1421,9 @@ async def api_settings_save(request: Request):
         hi = max(lo + 50, min(hi, 20000))
         db.set_setting("word_min", lo)
         db.set_setting("word_max", hi)
+    # 定时任务自动去 AI 味：布尔开关，单独存
+    if "humanize_schedule" in body:
+        db.set_setting("humanize_schedule", 1 if body.get("humanize_schedule") else 0)
     if "photo_style" in body:
         # 只接受 photo.STYLES 里有的 id，别把脏值写进库（提示词会直接用它）
         sid = str(body.get("photo_style") or "").strip()

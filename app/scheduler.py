@@ -161,7 +161,12 @@ def run_schedule(schedule: dict[str, Any]) -> dict[str, Any]:
         db.execute("UPDATE topics SET article_id=? WHERE id=?", (article_id, topic_id))
         db.update("jobs", job_id, {"article_id": article_id})
 
-        pipeline.run_generation(article_id)
+        pipeline.run_generation(
+            article_id,
+            # 定时任务也走去 AI 味（默认开，设置页可关）。多花 20-40 秒，
+            # 但不走的话自动出的稿子会明显比手动点「去 AI 味」的那批更像机器写的。
+            humanize=bool(db.get_setting("humanize_schedule", 1)),
+        )
         db.update("jobs", job_id, {"log": f"生成完成 article={article_id}"})
 
         # 3. 建草稿

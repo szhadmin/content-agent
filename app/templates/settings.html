@@ -169,6 +169,27 @@
   </div>
 </div>
 
+<div class="card" id="flow-card">
+  <h2>生成流程</h2>
+  <p class="note" style="margin-bottom:10px">
+    定时任务每天自动出的稿子，走哪几道工序。
+  </p>
+  <label class="check" style="display:flex;gap:8px;align-items:flex-start;cursor:pointer">
+    <input type="checkbox" id="s-humanize" {{ 'checked' if humanize_schedule }} />
+    <span>
+      <b>自动去 AI 味</b>
+      <span class="hint" style="display:block;margin-top:2px">
+        写完再让模型改写一遍语言，去掉「一方面/另一方面」「值得注意的是」这类腔调。
+        多花 20~40 秒，但稿子读起来像人写的。关掉的话就是一次成稿。
+      </span>
+    </span>
+  </label>
+  <div class="btnrow" style="margin-top:10px">
+    <button class="primary" id="btn-save-flow" type="button">保存</button>
+    <span class="note">改完从下一次定时任务开始生效，已生成的稿子不受影响（想改旧的去稿子页点「去 AI 味」）。</span>
+  </div>
+</div>
+
 <div class="card">
   <h2>写作规范（提示词）</h2>
   <p class="note" style="margin-bottom:10px">
@@ -256,6 +277,17 @@ $('#btn-save-word').addEventListener('click', async (e) => {
   try {
     await api('/api/settings', { word_min: lo, word_max: hi });
     toast(`已保存：之后生成的稿子按 ${lo}-${hi} 汉字`, 'ok');
+  } catch (err) { toast(err.message, 'err'); }
+  finally { busy(btn, false); }
+});
+
+/* ---------- 生成流程 ---------- */
+$('#btn-save-flow').addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  busy(btn, true, '保存中…');
+  try {
+    await api('/api/settings', { humanize_schedule: $('#s-humanize').checked ? 1 : 0 });
+    toast($('#s-humanize').checked ? '已开启：定时任务会自动去 AI 味' : '已关闭自动去 AI 味', 'ok');
   } catch (err) { toast(err.message, 'err'); }
   finally { busy(btn, false); }
 });
