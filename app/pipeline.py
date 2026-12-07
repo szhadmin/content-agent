@@ -540,8 +540,20 @@ def _run_photo_mode(article_id: int, art: dict[str, Any], acc: dict[str, Any],
     return {"article": out, "checks": out.get("checks") or result}
 
 
-def run_generation(article_id: int, *, extra: str = "", humanize: bool = False,
+def run_generation(article_id: int, *, extra: str = "", humanize: bool | None = None,
                    with_images: bool = True) -> dict[str, Any]:
+    """生成一篇稿子。
+
+    humanize 三态：
+      · None  → 按设置走（默认开），这是绝大多数情况；
+      · True  → 强制走；
+      · False → 强制不走（比如批量重排、只想快速看结构时）。
+    以前默认 False 且调用方都不传，结果手动生成的稿子和定时任务的稿子
+    其实都没去过 AI 味，只有文章页那个按钮能补。
+    """
+    if humanize is None:
+        humanize = bool(db.get_setting("humanize_schedule", 1))
+
     art = get_article(article_id)
     acc = get_account(art["account_id"])
     author = art.get("author") or acc.get("author") or ""

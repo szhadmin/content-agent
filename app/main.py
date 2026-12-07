@@ -408,7 +408,7 @@ async def api_topics_manual(request: Request):
 # 生成 / 文章
 # --------------------------------------------------------------------------
 
-async def _bg_generate(article_id: int, extra: str, humanize: bool) -> None:
+async def _bg_generate(article_id: int, extra: str, humanize: bool | None) -> None:
     """后台跑生成：前端可以立刻跳到稿子页看进度。"""
     try:
         await asyncio.to_thread(pipeline.run_generation, article_id,
@@ -484,7 +484,7 @@ async def api_generate(request: Request):
             generation_extra = "\n\n".join(x for x in (
                 (body.get("extra") or "").strip(), angle_extra) if x)
             asyncio.create_task(_bg_generate(
-                article_id, generation_extra, bool(body.get("humanize"))))
+                article_id, generation_extra, (None if "humanize" not in body else bool(body.get("humanize")))))
             return ok(article_id=article_id, async_mode=True)
 
         generation_extra = "\n\n".join(x for x in (
@@ -492,7 +492,7 @@ async def api_generate(request: Request):
         result = await asyncio.to_thread(
             pipeline.run_generation, article_id,
             extra=generation_extra,
-            humanize=bool(body.get("humanize")),
+            humanize=(None if "humanize" not in body else bool(body.get("humanize"))),
         )
     except (writer.LLMError, RuntimeError) as exc:
         return fail(str(exc))
@@ -591,7 +591,7 @@ async def api_article_regenerate(article_id: int, request: Request):
         result = await asyncio.to_thread(
             pipeline.run_generation, article_id,
             extra=generation_extra,
-            humanize=bool(body.get("humanize")))
+            humanize=(None if "humanize" not in body else bool(body.get("humanize"))))
     except writer.LLMError as exc:
         return fail(str(exc))
     except Exception as exc:  # noqa: BLE001

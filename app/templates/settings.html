@@ -172,15 +172,15 @@
 <div class="card" id="flow-card">
   <h2>生成流程</h2>
   <p class="note" style="margin-bottom:10px">
-    定时任务每天自动出的稿子，走哪几道工序。
+    不管是定时任务自动出的，还是你在页面上手动点生成的，都按这里的设置走。
   </p>
   <label class="check" style="display:flex;gap:8px;align-items:flex-start;cursor:pointer">
     <input type="checkbox" id="s-humanize" {{ 'checked' if humanize_schedule }} />
     <span>
-      <b>自动去 AI 味</b>
+      <b>自动去 AI 味（所有生成都走）</b>
       <span class="hint" style="display:block;margin-top:2px">
         写完再让模型改写一遍语言，去掉「一方面/另一方面」「值得注意的是」这类腔调。
-        多花 20~40 秒，但稿子读起来像人写的。关掉的话就是一次成稿。
+        每篇多花 20~40 秒，但读起来像人写的。关掉的话就是一次成稿，机器味会更重。
       </span>
     </span>
   </label>
