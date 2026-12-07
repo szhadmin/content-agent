@@ -242,7 +242,7 @@ function renderPosts(card, posts) {
       <div class="post-shot">
         <img src="${withPrefix(im.url)}" alt="第 ${i + 1} 张" loading="lazy" />
         <div class="ops">
-          <button data-post-regen="${p.id}" data-index="${i}" type="button">换一张</button>
+          <button class="js-post-regen" data-post-regen="${p.id}" data-index="${i}" type="button">换一张</button>
         </div>
       </div>`).join('');
     const cap = p.caption
@@ -256,9 +256,9 @@ function renderPosts(card, posts) {
           <div class="post-meta">${badge} · ${(p.images || []).length}/${p.want} 张 · ${fmtTime(p.created_at)}</div>
         </div>
         <div class="char-acts">
-          <button class="btn ghost sm" data-post-copy="${p.id}" type="button">复制文案</button>
-          <button class="btn ghost sm" data-post-rerun="${p.id}" type="button">重跑</button>
-          <button class="btn ghost sm" data-post-del="${p.id}" type="button">删除</button>
+          <button class="btn ghost sm js-post-copy" data-post-copy="${p.id}" type="button">复制文案</button>
+          <button class="btn ghost sm js-post-rerun" data-post-rerun="${p.id}" type="button">重跑</button>
+          <button class="btn ghost sm js-post-del" data-post-del="${p.id}" type="button">删除</button>
         </div>
       </div>
       ${imgs ? `<div class="post-grid">${imgs}</div>` : ''}

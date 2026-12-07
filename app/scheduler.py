@@ -213,6 +213,12 @@ async def loop(interval_seconds: int = 30) -> None:
             stale = reap_stale_articles()
             if stale:
                 log.info("已清理卡住的生成任务：%s", stale)
+            # 人物图文也会卡在 generating（生图挂死），一并收尾
+            from . import charposts
+
+            stale_posts = charposts.reap_stale_posts()
+            if stale_posts:
+                log.info("已清理卡住的人物图文：%s", stale_posts)
         except Exception:  # noqa: BLE001
             log.exception("清理卡住的生成任务失败")
         try:

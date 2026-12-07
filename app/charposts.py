@@ -98,6 +98,44 @@ def delete_post(pid: int | str) -> None:
     db.execute("DELETE FROM char_posts WHERE id=?", (int(pid or 0),))
 
 
+# 生成卡住多久算失败（分钟）。生图偶尔会挂死，记录就会永远停在「生成中」，
+# 界面上只剩一个转不完的圈，也看不出是失败了。给得比文章宽一点：一条最多 9 张图。
+STALE_MINUTES = 25
+
+
+def reap_stale_posts(minutes: int | None = None) -> list[int]:
+    """把卡在 generating 的记录标失败（和文章那套看门狗一个思路）。"""
+    from datetime import datetime
+
+    try:
+        limit = int(minutes if minutes is not None else STALE_MINUTES)
+    except (TypeError, ValueError):
+        limit = STALE_MINUTES
+    if limit <= 0:
+        return []
+
+    now = datetime.now()
+    done: list[int] = []
+    try:
+        rows = db.query("SELECT id, updated_at FROM char_posts WHERE status='generating'")
+    except Exception:  # noqa: BLE001 - 表还没建
+        return []
+    for r in rows:
+        try:
+            seen = datetime.strptime(str(r["updated_at"])[:19], "%Y-%m-%d %H:%M:%S")
+        except (TypeError, ValueError):
+            continue
+        if (now - seen).total_seconds() < limit * 60:
+            continue
+        db.update("char_posts", r["id"], {
+            "status": "failed", "stage": "failed",
+            "error": f"生成超过 {limit} 分钟没有进展，已自动中止（生图服务可能卡住了）。"
+                     "点「重跑」再来一次。",
+        })
+        done.append(int(r["id"]))
+    return done
+
+
 def _save(pid: int, **fields: Any) -> None:
     fields["updated_at"] = db.now()
     db.update("char_posts", pid, fields)
