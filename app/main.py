@@ -1106,7 +1106,8 @@ async def api_charpost_regen_one(pid: int, request: Request):
         return fail("记录不存在", 404)
     acc = pipeline.get_account(int(body.get("account_id") or post.get("account_id") or 0))
     try:
-        img = await asyncio.to_thread(charposts.regen_image, pid, index, account=acc)
+        img = await asyncio.to_thread(charposts.regen_image, pid, index, account=acc,
+                                      extra=(body.get("extra") or ""))
     except Exception as exc:  # noqa: BLE001
         log.exception("单张重生成失败")
         return fail(str(exc), 500)

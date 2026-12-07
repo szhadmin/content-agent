@@ -341,8 +341,14 @@ def run_generation(pid: int, *, hint: str = "", account: dict | None = None,
         _running.discard(pid)
 
 
-def regen_image(pid: int, index: int, *, account: dict | None = None) -> dict[str, Any]:
-    """重生成其中一张（换机位）。"""
+def regen_image(pid: int, index: int, *, account: dict | None = None,
+                extra: str = "") -> dict[str, Any]:
+    """重生成其中一张。
+
+    extra：用户写的额外要求（"加个咖啡杯""换成侧面""光线再暗一点"）。
+    只对这一次生效——**不写进 scene**，否则下次再换一张会把上次的要求带进去，
+    越换越跑偏。额外要求记在图片的 extra 字段里，界面上能看到这张是怎么来的。
+    """
     post = get_post(pid)
     if not post:
         raise RuntimeError("记录不存在")
@@ -353,18 +359,26 @@ def regen_image(pid: int, index: int, *, account: dict | None = None) -> dict[st
     if not (0 <= index < len(images)):
         raise RuntimeError("这张图不存在")
     scenes = list(post.get("scenes") or [])
-    scene = images[index].get("scene") or (scenes[index] if index < len(scenes) else "日常场景")
-    meta = aigen.generate_scene(ch, scene, account=account, kind="inline", return_meta=True)
+    base_scene = images[index].get("scene") or (scenes[index] if index < len(scenes) else "日常场景")
+    prompt_scene = base_scene
+    extra = (extra or "").strip()[:200]
+    if extra:
+        # 放在场景后面、明确标成「额外要求优先」，模型才知道要改这个
+        prompt_scene = f"{base_scene}\n额外要求（优先满足）：{extra}"
+
+    meta = aigen.generate_scene(ch, prompt_scene, account=account, kind="inline",
+                                return_meta=True)
     if not isinstance(meta, dict):
         meta = {"url": meta}
     images[index] = {
         "url": meta.get("url") or "",
-        "scene": scene,
+        "scene": base_scene,          # 原场景保持不变
+        "extra": extra,               # 这次提的要求，留痕
         "shot": meta.get("shot") or "",
         "action": meta.get("action") or "",
         "expression": meta.get("expression") or "",
         "used_reference": bool(meta.get("used_reference")),
     }
     _save(pid, images=json.dumps(images, ensure_ascii=False))
-    _log(pid, f"第 {index + 1} 张已重生成")
+    _log(pid, f"第 {index + 1} 张已重生成" + (f"（要求：{extra[:30]}）" if extra else ""))
     return images[index]

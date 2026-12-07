@@ -242,7 +242,8 @@ function renderPosts(card, posts) {
       <div class="post-shot">
         <img src="${withPrefix(im.url)}" alt="第 ${i + 1} 张" loading="lazy" />
         <div class="ops">
-          <button class="js-post-regen" data-post-regen="${p.id}" data-index="${i}" type="button">换一张</button>
+          <button class="js-post-regen" data-post-regen="${p.id}" data-index="${i}" type="button"
+            title="可以写要求再换，比如「换成侧面」「加个咖啡杯」">换一张</button>
         </div>
       </div>`).join('');
     const cap = p.caption
@@ -460,14 +461,48 @@ listEl.onclick = async (ev) => {
   if (ev.target.classList.contains('js-post-regen')) {
     const pid = Number(ev.target.dataset.postRegen);
     const index = Number(ev.target.dataset.index || 0);
+    // 同一时间只留一条输入栏，避免点好几张图堆一堆
+    $$('.regen-bar').forEach(el => el.remove());
+    const bar = document.createElement('div');
+    bar.className = 'regen-bar';
+    bar.dataset.pid = pid;
+    bar.dataset.index = index;
+    bar.innerHTML = '<input type="text" placeholder="想怎么改？留空就只换机位。比如：换成侧面 / 加个咖啡杯 / 光线再暗一点" />'
+      + '<button class="btn sm js-regen-go" type="button">换这张</button>'
+      + '<button class="btn ghost sm js-regen-cancel" type="button">取消</button>';
+    const shot = ev.target.closest('.post-shot');
+    if (shot) shot.after(bar); else return;
+    const input = bar.querySelector('input');
+    input.focus();
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') bar.querySelector('.js-regen-go').click();
+      if (e.key === 'Escape') bar.remove();
+    });
+    return;
+  }
+
+  if (ev.target.classList.contains('js-regen-cancel')) {
+    const bar = ev.target.closest('.regen-bar');
+    if (bar) bar.remove();
+    return;
+  }
+
+  if (ev.target.classList.contains('js-regen-go')) {
+    const bar = ev.target.closest('.regen-bar');
+    if (!bar) return;
+    const pid = Number(bar.dataset.pid);
+    const index = Number(bar.dataset.index || 0);
+    const extra = (bar.querySelector('input').value || '').trim();
     const btn = ev.target;
     busy(btn, true, '换图中…');
     try {
-      await api(`/api/charposts/${pid}/regen`, { index });
-      toast('已换一张');
+      await api(`/api/charposts/${pid}/regen`, { index, extra });
+      toast(extra ? `已按要求换图：${extra.slice(0, 12)}` : '已换一张');
       loadPosts(card, true);
-    } catch (e) { toast(e.message || '重生成失败', 'err'); }
-    finally { busy(btn, false); }
+    } catch (e) {
+      toast(e.message || '重生成失败', 'err');
+      busy(btn, false);
+    }
     return;
   }
 };
