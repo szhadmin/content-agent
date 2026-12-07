@@ -483,7 +483,7 @@ def _photo_post_markdown(lines: list[str], image_urls: list[str]) -> str:
 
 
 def _run_photo_mode(article_id: int, art: dict[str, Any], acc: dict[str, Any],
-                    topic_text: str, extra: str) -> dict[str, Any]:
+                    topic_text: str, extra: str, humanize: bool = False) -> dict[str, Any]:
     """人物日常模式：生成几张人物图 + 几句口语，做成一条轻量稿。
 
     只在这个号绑了虚拟人物、且内容模式=photo 时走这里。
@@ -500,6 +500,19 @@ def _run_photo_mode(article_id: int, art: dict[str, Any], acc: dict[str, Any],
     lines = data["lines"]
     scenes = data["scenes"]
     log_append(article_id, f"文案：{len(lines)} 句；画面：{len(scenes)} 个")
+
+    # 去 AI 味：这条产线只做减法（删腔调、不改口语），句数对不上就退回原文
+    if humanize:
+        log_append(article_id, "去 AI 味改写中（短文案版）…")
+        try:
+            new_lines = writer.humanize_lines(lines)
+            if new_lines and len(new_lines) == len(lines):
+                lines = new_lines
+                log_append(article_id, "去 AI 味完成")
+            else:
+                log_append(article_id, "去 AI 味结果句数对不上，保留原文")
+        except Exception as exc:  # noqa: BLE001
+            log_append(article_id, f"去 AI 味失败（已跳过）：{type(exc).__name__}: {str(exc)[:100]}")
 
     # 逐张生成（每张 45~60 秒，所以必须有进度反馈）
     uploads: list[str] = []
@@ -568,7 +581,7 @@ def run_generation(article_id: int, *, extra: str = "", humanize: bool | None = 
     # 人物日常模式是一条完全不同的产线：图为主、字为辅
     if (acc.get("content_mode") or "article") == "photo":
         log_append(article_id, f"开始生成（人物日常）：{topic_text}")
-        return _run_photo_mode(article_id, art, acc, topic_text, extra)
+        return _run_photo_mode(article_id, art, acc, topic_text, extra, humanize)
 
     log_append(article_id, f"开始生成：{topic_text}")
     _set_stage(article_id, "writing", "正在写稿（约 20-60 秒）")

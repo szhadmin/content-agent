@@ -14,6 +14,8 @@ from .prompts import (
     HUMANIZE_PROMPT,
     HOT_TOPIC_ANGLE_PROMPT,
     LAYOUT_PROMPT,
+    LINES_HUMANIZE_PROMPT,
+    SHORT_HUMANIZE_PROMPT,
     TOPIC_SELECT_PROMPT,
     title_rule_for,
 )
@@ -499,6 +501,53 @@ def humanize(markdown: str) -> str:
         {"role": "user", "content": HUMANIZE_PROMPT.format(content=markdown)},
     ], temperature=0.8)
     return out.strip()
+
+
+def humanize_short(text: str) -> str:
+    """短文案（朋友圈/贴图号那种）去 AI 腔。
+
+    和 humanize 的区别：不重排结构、不动长度量级，只把 AI 腔删掉。
+    长文那套套在这上面会把口语改没。
+    """
+    text = (text or "").strip()
+    if len(text) < 20:              # 太短了，没有改写的余地
+        return text
+    try:
+        out = chat([
+            {"role": "system", "content": "你是中文社交媒体文案编辑，只输出改写后的文案正文。"},
+            {"role": "user", "content": SHORT_HUMANIZE_PROMPT.format(content=text)},
+        ], temperature=0.85, timeout=120)
+        out = (out or "").strip().strip('"').strip("“”").strip("'")
+        # 改崩了（太长或太短）就保留原文，宁可留着 AI 腔也别丢内容
+        if out and 0.5 * len(text) <= len(out) <= 2.2 * len(text):
+            return out
+        return text
+    except LLMError:
+        return text
+
+
+def humanize_lines(lines: list[str]) -> list[str]:
+    """逐句改写（人物日常的 N 句短文案），句数不变。"""
+    items = [str(x).strip() for x in (lines or []) if str(x).strip()]
+    if not items:
+        return []
+    n = len(items)
+    numbered = "\n".join(f"{i + 1}. {s}" for i, s in enumerate(items))
+    try:
+        raw = chat([
+            {"role": "system", "content": "你是中文社交媒体文案编辑，只输出 JSON。"},
+            {"role": "user", "content": LINES_HUMANIZE_PROMPT.format(n=n, lines=numbered)},
+        ], json_mode=True, temperature=0.85, timeout=150)
+        data = _extract_json(raw)
+        if isinstance(data, dict):
+            data = data.get("lines") or []
+        out = [str(x).strip().strip('"') for x in (data or []) if str(x).strip()]
+        # 句数对不上就直接用原文：错位比 AI 腔更糟
+        if len(out) == n:
+            return out
+        return items
+    except (LLMError, ValueError):
+        return items
 
 
 def suggest_titles(markdown: str, platform: str = "wechat") -> list[str]:

@@ -208,8 +208,11 @@ def _plan_scenes(ch: dict[str, Any], caption: str, want: int) -> list[str]:
 # 生成
 # --------------------------------------------------------------------------
 
-def run_generation(pid: int, *, hint: str = "", account: dict | None = None) -> dict[str, Any]:
+def run_generation(pid: int, *, hint: str = "", account: dict | None = None,
+                   humanize: bool | None = None) -> dict[str, Any]:
     """跑一条图文：文案 → 画面 → 逐张出图。同步执行，调用方放线程里。"""
+    if humanize is None:
+        humanize = bool(db.get_setting("humanize_schedule", 1))
     post = get_post(pid)
     if not post:
         raise RuntimeError("记录不存在")
@@ -233,6 +236,12 @@ def run_generation(pid: int, *, hint: str = "", account: dict | None = None) -> 
             caption = _write_caption(ch, want, hint or (post.get("style") or ""))
             if not caption:
                 raise RuntimeError("模型没返回文案，可以自己填一段再重试")
+            # 去 AI 味（短文案版：只删腔调、不动口语；失败保留原文）
+            if humanize is not False:
+                _log(pid, "去 AI 味改写中…")
+                before = caption
+                caption = writer.humanize_short(caption)
+                _log(pid, "去 AI 味完成" if caption != before else "去 AI 味无改动，保留原文")
             _save(pid, caption=caption)
             _log(pid, f"文案已生成（{len(caption)} 字）")
         else:
