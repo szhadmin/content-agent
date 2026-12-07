@@ -495,6 +495,10 @@ listEl.onclick = async (ev) => {
     const extra = (bar.querySelector('input').value || '').trim();
     const btn = ev.target;
     busy(btn, true, '换图中…');
+    // 换一张要几十秒，期间把其它「换一张」也禁掉：
+    // 否则再点别的图，两个请求会各拿一份旧数据，后写回的会把先换好的覆盖掉
+    const others = $$('.js-post-regen');
+    others.forEach(b => { if (b !== btn) b.disabled = true; });
     try {
       await api(`/api/charposts/${pid}/regen`, { index, extra });
       toast(extra ? `已按要求换图：${extra.slice(0, 12)}` : '已换一张');
@@ -502,6 +506,7 @@ listEl.onclick = async (ev) => {
     } catch (e) {
       toast(e.message || '重生成失败', 'err');
       busy(btn, false);
+      others.forEach(b => { b.disabled = false; });
     }
     return;
   }

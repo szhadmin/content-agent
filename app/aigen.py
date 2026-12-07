@@ -433,12 +433,17 @@ def _sd_reference(cfg: dict[str, Any], base: str, prompt: str,
 def generate_scene(character: dict[str, Any], scene: str, *,
                    account: dict | None = None, kind: str = "inline",
                    style: str = "", shot_index: int | None = None,
-                   plan_idx: int | None = None,
+                   plan_idx: int | None = None, outfit: str = "",
                    return_meta: bool = False) -> Any:
     """按人物参考生成「这个人在某个场景」的图，返回 /media/uploads/xxx.png。
 
     只锁**长相**（五官/脸型/发型/肤色），机位、动作、表情每次轮换——
     否则模型会一直给同一张正面大头照，做人物号毫无意义。
+
+    outfit：全组统一的服装描述。同一组图（同一条内容）必须穿同一套衣服，
+    否则四张图出来是四个人的衣柜；留空则模型自由发挥（只适合单张）。
+    这条以前是漏的：prompt 里写着「服装按下面的要求来」，但下面根本没有服装，
+    结果一条记录里四张图四套衣服。
 
     有参考图且后端支持 → 下"编辑指令"，人不变、换场景换机位；
     否则退回纯文字描述（外形描述拼进提示词），并如实告诉调用方降级了。
@@ -455,6 +460,11 @@ def generate_scene(character: dict[str, Any], scene: str, *,
     can_ref, _why = reference_ready(cfg)
     if plan_idx is None:
         plan_idx = _next_plan_index()
+    outfit = (outfit or "").strip()
+    outfit_line = (
+        f"服装（**这一组图必须完全一致**，每一张都是同一套衣服、同一双鞋、同样的配饰，"
+        f"不许换装、不许改颜色）：{outfit}。\n" if outfit else ""
+    )
 
     if refs and can_ref:
         if shot_index is not None:
@@ -472,15 +482,18 @@ def generate_scene(character: dict[str, Any], scene: str, *,
         prompt = (
             "以参考图中的人物为原型，**只保持脸部特征一致**"
             "（五官、脸型、眼睛、鼻子、嘴型、发型、发色、肤色），"
-            "是同一个人；但服装、姿态、机位、表情都要按下面的要求来，"
+            "是同一个人；姿态、机位、表情按下面的要求来，"
             "不要照搬参考图的姿势和构图。\n"
-            f"机位：{shot}。\n"
+            + (outfit_line if outfit
+               else "服装：按下面的场景自行搭配一套日常穿着。\n")
+            + f"机位：{shot}。\n"
             f"动作：{action}。\n"
             f"表情：{expr}。\n"
             f"场景：{scene}。\n"
             + photo.prompt_block(p, portrait=True) + "\n"
             # 明确禁止模型偷懒回到"证件照"构图
             + "避免：正面大头照、证件照式构图、正对镜头摆拍、影楼写真感、重复上一张的角度。\n"
+            + ("不要穿参考图里那件衣服，按上面指定的服装来。\n" if outfit else "")
             # 穿模是全身图最容易翻的车：给正向的解剖约束，别只堆否定词
             + photo.ANATOMY_RULE + "\n"
             # 服装/尺度：开关关着就是平台能发的写法，开着是「性感但服装盖住关键部位」
@@ -498,7 +511,7 @@ def generate_scene(character: dict[str, Any], scene: str, *,
         url = _save_image(raw, prefix="char")
         if return_meta:
             return {"url": url, "shot": shot, "action": action, "expression": expr,
-                    "used_reference": True}
+                    "outfit": outfit, "used_reference": True}
         return url
 
     # 降级：没有参考图 / 后端不支持参考图
@@ -509,11 +522,12 @@ def generate_scene(character: dict[str, Any], scene: str, *,
     prompt = build_prompt(scene, account, kind=kind, character=character,
                           expression=expr, plan_idx=plan_idx,
                           extra=f"画面里要出现这个人。机位：{shot}。动作：{action}。"
-                                "不要正面大头照，不要证件照构图。")
+                                + (f"服装（全组一致）：{outfit}。" if outfit else "")
+                                + "不要正面大头照，不要证件照构图。")
     url = _text_image(cfg, prompt, prefix="char", portrait=True)
     if return_meta:
         return {"url": url, "shot": shot, "action": action, "expression": expr,
-                "used_reference": False}
+                "outfit": outfit, "used_reference": False}
     return url
 
 

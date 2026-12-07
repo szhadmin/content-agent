@@ -160,6 +160,7 @@ CREATE TABLE IF NOT EXISTS char_posts (
     style        TEXT NOT NULL DEFAULT '',
     images       TEXT NOT NULL DEFAULT '[]',  -- JSON: [{url, scene, shot, action, ...}]
     scenes       TEXT NOT NULL DEFAULT '[]',  -- JSON: 拆出来的画面清单
+    outfit       TEXT NOT NULL DEFAULT '',    -- 这一组图固定的服装（全组一致）
     status       TEXT NOT NULL DEFAULT 'generating',
     stage        TEXT NOT NULL DEFAULT '',
     log          TEXT NOT NULL DEFAULT '',
@@ -243,6 +244,10 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
             "image_source": "TEXT NOT NULL DEFAULT 'web'",
             # 人物日常模式生成几张图
             "photo_count": "INTEGER NOT NULL DEFAULT 3",
+        },
+        # 人物图文：老库没有这几列，迁移时补上
+        "char_posts": {
+            "outfit": "TEXT NOT NULL DEFAULT ''",
         },
     }
     added: list[tuple[str, str]] = []

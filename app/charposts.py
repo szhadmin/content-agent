@@ -26,6 +26,8 @@ MIN_IMAGES = 1
 # 同一时间只跑一条：生图是重活，并发跑会把生图服务打到限流
 _LOCK = threading.Lock()
 _running: set[int] = set()
+# 正在换单张的记录（换图要 50 秒，期间再点别的图会拿旧快照把前一张写回去）
+_regen_busy: set[int] = set()
 
 
 # --------------------------------------------------------------------------
@@ -214,6 +216,45 @@ SCENE_PROMPT = """下面是一段要配图的文案，和它固定的人物。
 只输出 JSON：{{"scenes": ["……", "……"]}}"""
 
 
+OUTFIT_PROMPT = """给下面这组照片定一套服装——同一条内容里的所有图都必须穿这一套。
+
+人物设定：{appearance}
+文案：{caption}
+画面清单：
+{scenes}
+
+要求：
+1. 一整套日常穿着：上衣、下装、鞋、随身配饰（包/帽/首饰），写清颜色和材质。
+2. 必须符合文案里的季节、地点、天气（夏天海边就别写羽绒服）。
+3. 一句话，60 字以内。**直接写穿着本身**，不要「她穿着一套…」这种开头，
+   写成「白色宽松棉麻衬衫、浅蓝直筒牛仔裤、白色帆布鞋、米色布袋」这样。
+4. 不解释、不提场景、不加引号。
+
+只输出这一句话。"""
+
+
+def _plan_outfit(ch: dict[str, Any], caption: str, scenes: list[str]) -> str:
+    """给这一组图定一套固定服装。定不出来就从人物设定里捞，再不行给个兜底。"""
+    prompt = OUTFIT_PROMPT.format(
+        appearance=(ch.get("appearance") or "（未填写）")[:300],
+        caption=(caption or "")[:800],
+        scenes="\n".join(f"- {x}" for x in (scenes or [])[:9]) or "（未提供）",
+    )
+    try:
+        out = writer.chat([
+            {"role": "system", "content": "你是服装搭配师，只输出一句服装描述。"},
+            {"role": "user", "content": prompt},
+        ], temperature=0.7, timeout=120)
+        outfit = (out or "").strip().strip('"').strip("“”").replace("\n", " ")
+        outfit = outfit[:160]
+        if outfit:
+            return outfit
+    except Exception:  # noqa: BLE001 - 定不出来也要能出图
+        pass
+    # 兜底：人物设定里常写着「常穿宽松衬衫」这类，直接拿来用
+    look = (ch.get("appearance") or "").strip()
+    return f"日常休闲装（参考人物设定：{look[:60]}）" if look else "日常休闲装"
+
 def _plan_scenes(ch: dict[str, Any], caption: str, want: int) -> list[str]:
     prompt = SCENE_PROMPT.format(
         who=ch.get("name") or "一个普通人",
@@ -299,6 +340,14 @@ def run_generation(pid: int, *, hint: str = "", account: dict | None = None,
             _save(pid, scenes=json.dumps(scenes, ensure_ascii=False))
             _log(pid, f"拆出 {len(scenes)} 个画面")
 
+        # 2.5) 服装：同一组图必须穿同一套，否则四张图是四个人的衣柜
+        outfit = (post.get("outfit") or "").strip()
+        if not outfit:
+            _stage(pid, "正在定服装", "正在为这一组图定一套固定服装…")
+            outfit = _plan_outfit(ch, caption, scenes)
+            _save(pid, outfit=outfit)
+            _log(pid, f"整组服装统一为：{outfit[:60]}")
+
         # 3) 逐张生成
         have = len(images)
         for i in range(have, want):
@@ -306,7 +355,8 @@ def run_generation(pid: int, *, hint: str = "", account: dict | None = None,
             _stage(pid, f"正在生成第 {i + 1}/{want} 张", f"第 {i + 1} 张：{scene[:50]}")
             try:
                 meta = aigen.generate_scene(ch, scene, account=account,
-                                            kind="inline", return_meta=True)
+                                            kind="inline", outfit=outfit,
+                                            return_meta=True)
             except Exception as exc:  # noqa: BLE001 - 单张失败不拖死整条
                 _log(pid, f"第 {i + 1} 张失败：{type(exc).__name__}: {str(exc)[:120]}")
                 continue
@@ -315,6 +365,7 @@ def run_generation(pid: int, *, hint: str = "", account: dict | None = None,
             images.append({
                 "url": meta.get("url") or "",
                 "scene": scene,
+                "outfit": outfit,
                 "shot": meta.get("shot") or "",
                 "action": meta.get("action") or "",
                 "expression": meta.get("expression") or "",
@@ -348,37 +399,55 @@ def regen_image(pid: int, index: int, *, account: dict | None = None,
     extra：用户写的额外要求（"加个咖啡杯""换成侧面""光线再暗一点"）。
     只对这一次生效——**不写进 scene**，否则下次再换一张会把上次的要求带进去，
     越换越跑偏。额外要求记在图片的 extra 字段里，界面上能看到这张是怎么来的。
-    """
-    post = get_post(pid)
-    if not post:
-        raise RuntimeError("记录不存在")
-    ch = characters.get_character(post["character_id"])
-    if not ch:
-        raise RuntimeError("人物已被删除")
-    images = list(post.get("images") or [])
-    if not (0 <= index < len(images)):
-        raise RuntimeError("这张图不存在")
-    scenes = list(post.get("scenes") or [])
-    base_scene = images[index].get("scene") or (scenes[index] if index < len(scenes) else "日常场景")
-    prompt_scene = base_scene
-    extra = (extra or "").strip()[:200]
-    if extra:
-        # 放在场景后面、明确标成「额外要求优先」，模型才知道要改这个
-        prompt_scene = f"{base_scene}\n额外要求（优先满足）：{extra}"
 
-    meta = aigen.generate_scene(ch, prompt_scene, account=account, kind="inline",
-                                return_meta=True)
-    if not isinstance(meta, dict):
-        meta = {"url": meta}
-    images[index] = {
-        "url": meta.get("url") or "",
-        "scene": base_scene,          # 原场景保持不变
-        "extra": extra,               # 这次提的要求，留痕
-        "shot": meta.get("shot") or "",
-        "action": meta.get("action") or "",
-        "expression": meta.get("expression") or "",
-        "used_reference": bool(meta.get("used_reference")),
-    }
-    _save(pid, images=json.dumps(images, ensure_ascii=False))
-    _log(pid, f"第 {index + 1} 张已重生成" + (f"（要求：{extra[:30]}）" if extra else ""))
-    return images[index]
+    服装跟着整条的 outfit 走，换图不会换衣服。
+    """
+    # 一次只换一张：换一张要 50 秒，这期间再点别的图，两个请求会各拿一份旧快照，
+    # 后写回的那个把先换好的图覆盖掉（用户看到的就是「上一张又变回去了」）。
+    if pid in _regen_busy or pid in _running:
+        raise RuntimeError("这条记录正在出图，等这一张出来再换下一张")
+    _regen_busy.add(pid)
+    try:
+        post = get_post(pid)          # 在锁内重新读，拿最新的 images
+        if not post:
+            raise RuntimeError("记录不存在")
+        ch = characters.get_character(post["character_id"])
+        if not ch:
+            raise RuntimeError("人物已被删除")
+        images = list(post.get("images") or [])
+        if not (0 <= index < len(images)):
+            raise RuntimeError("这张图不存在")
+        scenes = list(post.get("scenes") or [])
+        base_scene = images[index].get("scene") or (scenes[index] if index < len(scenes) else "日常场景")
+        prompt_scene = base_scene
+        extra = (extra or "").strip()[:200]
+        if extra:
+            # 放在场景后面、明确标成「额外要求优先」，模型才知道要改这个
+            prompt_scene = f"{base_scene}\n额外要求（优先满足）：{extra}"
+        outfit = (post.get("outfit") or "").strip()
+        if not outfit:
+            # 老记录没有 outfit（这个字段是后加的），换图时补定一套并落到记录上，
+            # 这样这条记录以后再换图都穿同一套
+            outfit = _plan_outfit(ch, post.get("caption") or "", scenes)
+            _save(pid, outfit=outfit)
+            _log(pid, f"整组服装统一为：{outfit[:60]}")
+
+        meta = aigen.generate_scene(ch, prompt_scene, account=account, kind="inline",
+                                    outfit=outfit, return_meta=True)
+        if not isinstance(meta, dict):
+            meta = {"url": meta}
+        images[index] = {
+            "url": meta.get("url") or "",
+            "scene": base_scene,          # 原场景保持不变
+            "outfit": outfit,             # 服装跟着整条走
+            "extra": extra,               # 这次提的要求，留痕
+            "shot": meta.get("shot") or "",
+            "action": meta.get("action") or "",
+            "expression": meta.get("expression") or "",
+            "used_reference": bool(meta.get("used_reference")),
+        }
+        _save(pid, images=json.dumps(images, ensure_ascii=False))
+        _log(pid, f"第 {index + 1} 张已重生成" + (f"（要求：{extra[:30]}）" if extra else ""))
+        return images[index]
+    finally:
+        _regen_busy.discard(pid)
