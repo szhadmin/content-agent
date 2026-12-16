@@ -213,12 +213,14 @@ SCENE_PROMPT = """下面是一段要配图的文案，和它固定的人物。
 2. {want} 个画面之间视角尽量不要重复（一张自拍、一张抓拍、一张对镜这样错开）。
 3. 动作要简单自然：站着、坐着、走着、低头看手机、端着杯子、抬头看天。
    **不要写复杂动作**：多人互动、弯腰、跳跃、复杂手势、递东西、整理衣物。
-4. **表情必须写具体，而且这几张之间一定要有变化——不能每张都是同一种表情**：
-   - 至少一张是真的在笑：写清怎么笑，比如「低头笑出声，眼睛眯起来」「对着镜头咧嘴笑」
-     「憋着笑，嘴角没压住」
-   - 一张是平静或放空的，比如「看着远处发呆，眼神有点散」
-   - 一张是当下动作里的自然表情，比如「正低头看手里的东西，眉头微皱」「说话说到一半，嘴还张着」
-   - **禁止每张都写「表情放松」「表情平静」「面无表情」**，也不要写「略带微笑」——那样出来会呆滞
+4. **表情跟着文案的情绪走——该什么表情就什么表情，不要一律是笑**：
+   - 先看这一段文案是什么情绪：开心、疲惫、走神、有点烦、专注、被逗笑……
+   - 照着这个情绪写具体的脸部细节：
+     · 真的开心才笑，比如「低头笑出声，眼睛眯起来」「咧嘴笑，露出牙齿」
+     · 累了、发呆就是没表情但自然，比如「眼神落在远处，嘴角松着」「眼皮都快抬不起来」
+     · 专注或有点烦就皱着，比如「眉头微皱，嘴唇抿着」
+   - 同一组 {want} 张之间，表情要随当时的场景变化，不要三张一个样
+   - **不要为了好看硬塞笑脸**；也不要写「表情放松」「表情平静」这种看不出情绪的干巴巴说法
    - 用具体的脸部细节，不要写「开心」「幸福」「惬意」这类抽象词
 5. 句子 25~45 字，不要编号、不要加「画面1」这种前缀。
 6. 画面要像真实一天里随手拍下的一瞬——能看到一点点生活细节（塑料袋、杯子、路灯、伞）。
@@ -272,15 +274,21 @@ def _plan_scenes(ch: dict[str, Any], caption: str, want: int) -> list[str]:
         caption=caption[:1200],
         want=want,
     )
-    try:
-        raw = writer.chat([
-            {"role": "system", "content": "你是摄影指导，擅长把文案拆成可拍摄的画面清单，只输出 JSON。"},
-            {"role": "user", "content": prompt},
-        ], json_mode=True, temperature=0.8, timeout=180)
-        data = json.loads(raw)
-        scenes = [str(s).strip() for s in (data.get("scenes") or []) if str(s).strip()]
-    except Exception:  # noqa: BLE001 - 模型挂了也要能出图，退回从文案里切句子
-        scenes = []
+    scenes: list[str] = []
+    for _attempt in range(2):
+        # 偶发 JSON 解析失败/返回条数不够时再试一次，别一下就退回兜底切句子
+        try:
+            raw = writer.chat([
+                {"role": "system", "content": "你是摄影指导，擅长把文案拆成可拍摄的画面清单，只输出 JSON。"},
+                {"role": "user", "content": prompt},
+            ], json_mode=True, temperature=0.8, timeout=180)
+            data = writer._extract_json(raw)
+            if isinstance(data, dict):
+                scenes = [str(s).strip() for s in (data.get("scenes") or []) if str(s).strip()]
+            if len(scenes) >= want:
+                break
+        except Exception:  # noqa: BLE001 - 模型挂了也要能出图
+            continue
     if len(scenes) < want:
         # 兜底：拿文案里的句子当场景，再补几个通用日常画面
         parts = [p.strip() for p in re.split(r"[。！？\n]", caption) if len(p.strip()) >= 8]
