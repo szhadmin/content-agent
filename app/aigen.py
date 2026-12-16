@@ -353,6 +353,9 @@ def _openai_reference(cfg: dict[str, Any], base: str, prompt: str,
     combos: list[tuple[str, str]] = []
     cached = _combo_cache().get(model)
     if isinstance(cached, (list, tuple)) and len(cached) == 2:
+        # 缓存里的字段名是可信的，但尺寸要先试这次要的——否则缓存了横版以后，
+        # 调用方再要竖版也会被缓存顶回横版。
+        combos.append((str(cached[0]), size))
         combos.append((str(cached[0]), str(cached[1])))
     # 模型名里带 2 的（gpt-image-2 / seedream 2）多数吃 image + 横版；带 1 的多半只吃方图
     prefer = [("image", size), ("image", "1024x1024"),
@@ -430,6 +433,24 @@ def _sd_reference(cfg: dict[str, Any], base: str, prompt: str,
     return base64.b64decode(imgs[0])
 
 
+# 手机随手拍的画幅：竖版。手机是竖着拿的，方图/横图一眼就不像相册里的照片。
+# 实测（2026-12-16，gpt-image-2 / images-edits）传 1024x1536 能拿到 1025x1535 的竖图。
+SNAP_SIZE = "1024x1536"
+
+# 场景里带这句话 = 这张在她自己家里。charposts 拆画面时按模型给的 home 字段加上。
+HOME_MARK = "她在自己家里"
+# 场景里带这句话 = 人在外面但已经坐下了（工位、会议室、餐桌），包不在身上。
+BAG_OFF_MARK = "她的包已经放在一边"
+
+
+def _split_outfit(outfit: str) -> tuple[str, str]:
+    """把「衣服…；随身：鞋、包…」拆成（身上穿的, 出门带的）。老记录没有「随身：」就整句算穿的。"""
+    m = re.split(r"[；;，,。]?\s*随身[:：]", outfit, maxsplit=1)
+    wear = m[0].strip(" 。；;，,")
+    carry = m[1].strip(" 。；;，,") if len(m) > 1 else ""
+    return wear, carry
+
+
 def _snap_prompt(*, scene: str, shot: str = "", action: str = "", expr: str = "",
                  outfit: str = "") -> str:
     """「手机随手拍」专用提示词（贴图号 / 人物日常）。
@@ -437,42 +458,80 @@ def _snap_prompt(*, scene: str, shot: str = "", action: str = "", expr: str = ""
     刻意写成短句白话，**不用** photo.prompt_block 那套摄影说明书：
     实测（2026-12-16）那 600 字焦距/光圈/白平衡会把画面推向棚拍，
     而且它按序号轮换的光线会跟场景打架（海边场景配上「室内顶灯」）。
-    这里只留「像不像真人用手机拍的」几条关键特征 + 反美颜的约束。
+
+    第二版（同日）再改的三件事，都是看图看出来的：
+      1. 以前一半篇幅是「避免：摆拍、网红脸、影楼写真…」。否定句压不住，还把这些词
+         喂给了模型。现在几乎全是正面描述——要什么样就写什么样。
+      2. 以前只说「不要把参考图的妆带过来」，结果每张都是参考图那副红唇眼线、
+         同一种打光的脸，像贴上去的。现在把参考图的用途限定为「认人」，
+         妆、头发、肤色、脸上的光明确交给场景。
+      3. 「表情：…」单独成行会让模型画一个人在「表演」这个表情。表情现在写在
+         场景的动作里（见 charposts.SCENE_PROMPT），这里不再单独强调。
     """
     lines = [
-        "这是一张用手机随手拍的生活照——不是写真，不是广告，不是杂志大片。",
-        "手机原相机直出，没有美颜没有滤镜：皮肤有毛孔和细纹，肤色有点不均匀，头发有碎发。",
-        "构图不完美：画面有点歪，有轻微噪点，有一点点手抖。",
-        "光线就是当时现场的光，没有补光，暗部就让它暗着。",
+        "一张手机竖着拍的日常照片，像从某个普通人的手机相册里翻出来的一张，拍完没修过也没挑过。",
+        "",
+        f"画面：{scene}",
     ]
+    extra = "；".join(x for x in (shot, action, expr) if x)
+    if extra:
+        lines.append(f"（{extra}）")
+    lines.append("")
+    if scene.lstrip().startswith("第一人称"):
+        # 第一人称这张不该有人：只说「看不到脸」模型照样把整个人画进来，
+        # 得明说镜头就是她的眼睛。
+        lines.append(
+            "这张是她自己拿手机拍的，镜头就是她的眼睛：画面里只有她眼前的东西，"
+            "最多带到她伸进画面的一只手、或低头看到的自己的腿和脚。"
+            "画面里没有她的头、脸和上半身，也没有别人在拍她。"
+            "参考图只用来对上她的肤色和手，参考图里的衣服和背景都不带过来。"
+        )
+    else:
+        lines.append(
+            "她是参考图里的那个人。参考图只用来认人：脸的轮廓、眼型、鼻子和嘴的形状照参考图，"
+            "年纪也和参考图里一样年轻，不要画得更瘦、更老或更成熟，熟人一眼认得出是她。"
+            "除此之外都不照参考图——"
+            "这一刻她的妆、头发、脸色、表情、头的角度，全按上面的画面和现场的光来。"
+            "参考图里她化了妆，这张里她是刚洗过脸的素颜：眼皮和眼尾是干净的皮肤，"
+            "睫毛是自己的短睫毛，嘴唇是没涂东西的淡肉粉色，眉毛是自然的眉形。"
+            "头发是黑色的，长度和刘海照参考图。"
+            "她是个耐看的普通女生，这张虽然是随手拍的，但人是自然好看的。"
+            "脸在画面里不要太大，手机离她至少一臂远，五官不被广角拉变形。"
+            + ("这是前置自拍：画面最低只到胸口，看不到腰、腿和脚；"
+               "举手机的那只手臂只在画面边角露出一小截袖子，不要占掉半张图。"
+               if scene.lstrip().startswith("前置自拍") else "")
+            +
+            "参考图里的衣服、身上戴的挂的东西和背景都不带过来。"
+            "画面写了看不到脸的，就不要露出正脸。"
+        )
     if outfit:
-        lines.append(f"她这一组都穿：{outfit}（不许换装、不许改颜色）。")
-    if shot:
-        lines.append(f"视角：{shot}。")
-    if action:
-        lines.append(f"动作：{action}。")
-    if expr:
-        lines.append(f"表情：{expr}。")
-    lines.append(f"场景：{scene}。")
-    lines.append(
-        "表情严格按场景里那句来，不要一律笑着：说发呆就真的走神、说累就带点累、"
-        "说笑才笑（笑起来眼睛弯、嘴角上扬、可以露齿）；"
-        "不要木呆呆地盯着镜头，也不要僵住的微笑。"
-    )
-    lines.append(
-        "以参考图中的人物为原型，只保持五官和脸型一致（是同一个人）；"
-        "但不要把参考图里的妆感、磨皮、滤镜、美颜大眼带过来，五官比例照真人。"
-        "表情也不要照抄参考图那副面无表情的样子。"
-    )
-    lines.append(
-        "人体比例正常：头身比约 1:7，头不大不小，脖子长短自然，"
-        "手臂手掌大小正常，手指数量正确，四肢自然，关节不反折。"
-    )
-    lines.append(
-        "避免：摆拍、正对镜头摆姿势、标准假笑、网红脸、锥子脸、磨皮脸、"
-        "影楼写真、证件照。"
-        "画面里不要出现：磨皮塑料皮肤、CG 渲染感、完美对称的脸、多出来的手指、画面里任何文字水印。"
-    )
+        wear, carry = _split_outfit(outfit)
+        at_home = HOME_MARK in scene
+        line = (f"她穿的是：{wear}。就是这一套，颜色和款式照写的来；"
+                "衣服是穿了大半天的样子，有褶，不是刚熨好的。")
+        if at_home:
+            # 在家：只留身上的衣服。包和鞋不提名字——提了模型就会画出来。
+            line += "她已经到家了：身上没有背包，脚上是拖鞋或光着脚。"
+        elif BAG_OFF_MARK in scene:
+            # 鞋还穿着，包不提名字（提了模型就会画在身上）
+            shoes = "、".join(x for x in re.split(r"[、,，]", carry) if "鞋" in x or "靴" in x)
+            line += (f"脚上是{shoes}。" if shoes else "") + "她身上没有背包，也没有包带。"
+        elif carry:
+            line += f"出门带着：{carry}。"
+        lines += ["", line]
+    lines += [
+        "",
+        "像手机拍的地方：",
+        "手机主摄的广角，离得近的东西偏大，背景基本是清楚的，没有相机那种奶油一样的虚化。",
+        "只有现场的光：她脸上的明暗、颜色和周围的东西是同一个光源照出来的——"
+        "背光时脸就是暗的，灯下脸色就跟着灯偏黄或偏青，夜里画面发灰、有噪点。",
+        "皮肤是年轻人没上妆的皮肤，干爽，近看有毛孔和细小的纹理，没有磨皮；头发有几根毛躁的碎发。",
+        "她正忙着自己的事，这一下是被顺手拍到的，身体是松的，没有在配合镜头。",
+        "周围是没特意收拾过的真实环境，该有的路人和日常杂物都在。",
+        "",
+        "身体比例是普通人的比例，手指五根，四肢位置自然。"
+        "整张是一张完整的照片，画面上没有任何文字、水印、边框和拼接。",
+    ]
     return "\n".join(lines)
 
 
@@ -482,6 +541,7 @@ def generate_scene(character: dict[str, Any], scene: str, *,
                    plan_idx: int | None = None, outfit: str = "",
                    photo_style_name: str = "",
                    use_shot_table: bool = True,
+                   size: str = "1536x1024",
                    return_meta: bool = False) -> Any:
     """按人物参考生成「这个人在某个场景」的图，返回 /media/uploads/xxx.png。
 
@@ -568,8 +628,8 @@ def generate_scene(character: dict[str, Any], scene: str, *,
         elif provider == "sd":
             raw = _sd_reference(cfg, base, prompt, refs)
         else:
-            # 文章配图 3:2，别生成方图
-            raw = _openai_reference(cfg, base, prompt, refs, size="1536x1024")
+            # 文章配图默认 3:2；贴图号传 SNAP_SIZE 走竖版
+            raw = _openai_reference(cfg, base, prompt, refs, size=size)
         url = _save_image(raw, prefix="char")
         if return_meta:
             return {"url": url, "shot": shot, "action": action, "expression": expr,

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import random
 import re
 import threading
 from typing import Any
@@ -181,6 +182,16 @@ CAPTION_PROMPT = """你在给一个「贴图号」写配图文案。这个号的
 只输出文案正文，不要标题、不要解释、不要引号。"""
 
 
+# 没给题材时随机给一个落脚点。不给的话模型十次有八次写「海边、晚霞、咖啡」，
+# 整个号翻下来全是同一种小清新。
+_TOPIC_SEEDS = [
+    "下班路上", "菜市场或超市", "出租屋里做饭", "挤地铁或等公交", "取快递拆快递",
+    "夜宵摊或路边小店", "洗衣服晾衣服收拾屋子", "公司茶水间或工位", "下雨天出门",
+    "小区楼下遛弯", "周末睡到中午", "剪头发或去医院这类跑腿的事", "和朋友吃饭",
+    "一个人逛商场", "深夜睡不着",
+]
+
+
 def _write_caption(ch: dict[str, Any], want: int, hint: str = "") -> str:
     who = ch.get("name") or "一个普通人"
     prompt = CAPTION_PROMPT.format(
@@ -188,7 +199,8 @@ def _write_caption(ch: dict[str, Any], want: int, hint: str = "") -> str:
         appearance=(ch.get("appearance") or "（未填写）")[:300],
         scene_hint=(ch.get("scene_hint") or "（未填写）")[:120],
         want=want,
-        hint=(f"这次的题材方向：{hint}" if hint else "题材自定，写日常里的一件小事。"),
+        hint=(f"这次的题材方向：{hint}" if hint
+              else f"题材：写日常里的一件小事，这次从「{random.choice(_TOPIC_SEEDS)}」里找。"),
     )
     out = writer.chat([
         {"role": "system", "content": "你是中文社交媒体文案写手，只输出文案正文。"},
@@ -197,7 +209,8 @@ def _write_caption(ch: dict[str, Any], want: int, hint: str = "") -> str:
     return (out or "").strip().strip('"').strip("“”")
 
 
-SCENE_PROMPT = """下面是一段要配图的文案，和它固定的人物。
+SCENE_PROMPT = """下面是一段要发的文案，和它固定的人物。请你回想一个普通人手机相册里真实存着的照片，
+把这段文案配成 {want} 张**手机随手拍**，按时间顺序推进。
 
 人物：{who}
 人物设定：{appearance}
@@ -205,27 +218,116 @@ SCENE_PROMPT = """下面是一段要配图的文案，和它固定的人物。
 文案：
 {caption}
 
-请把它拆成 {want} 个**用手机随手能拍出来的画面**，按时间顺序推进。
+真实相册里的照片是这样的：人多半没在看镜头，手上正忙着一件事；有的只拍到背影或半张脸，
+有的干脆只拍到自己的手和眼前的东西；背景里有路人、杂物；光线经常不好。
+不是每张都「人物居中、半身、脸清清楚楚」——那是写真，不是相册。
 
-每个画面用一句话写清：**视角 + 在哪在做什么 + 表情**，句尾用「表情：…」标出来。
-1. 视角只从这四种里选，写在句子最前面：**手机自拍 / 对镜自拍 / 朋友在旁边抓拍 / 走路时顺手拍**。
-   例：`手机自拍：站在天桥栏杆边抬头看晚霞。表情：低头笑出声，眼睛眯起来。`
-2. {want} 个画面之间视角尽量不要重复（一张自拍、一张抓拍、一张对镜这样错开）。
-3. 动作要简单自然：站着、坐着、走着、低头看手机、端着杯子、抬头看天。
-   **不要写复杂动作**：多人互动、弯腰、跳跃、复杂手势、递东西、整理衣物。
-4. **表情跟着文案的情绪走——该什么表情就什么表情，不要一律是笑**：
-   - 先看这一段文案是什么情绪：开心、疲惫、走神、有点烦、专注、被逗笑……
-   - 照着这个情绪写具体的脸部细节：
-     · 真的开心才笑，比如「低头笑出声，眼睛眯起来」「咧嘴笑，露出牙齿」
-     · 累了、发呆就是没表情但自然，比如「眼神落在远处，嘴角松着」「眼皮都快抬不起来」
-     · 专注或有点烦就皱着，比如「眉头微皱，嘴唇抿着」
-   - 同一组 {want} 张之间，表情要随当时的场景变化，不要三张一个样
-   - **不要为了好看硬塞笑脸**；也不要写「表情放松」「表情平静」这种看不出情绪的干巴巴说法
-   - 用具体的脸部细节，不要写「开心」「幸福」「惬意」这类抽象词
-5. 句子 25~45 字，不要编号、不要加「画面1」这种前缀。
-6. 画面要像真实一天里随手拍下的一瞬——能看到一点点生活细节（塑料袋、杯子、路灯、伞）。
+每张图填下面 8 项，每项一个短句，写看得见的东西，不写形容词和心情：
 
-只输出 JSON：{{"scenes": ["……", "……"]}}"""
+- view（谁在拍）只填下面的名字，不要抄后面的说明；{want} 张之间不要重复：
+{views}
+- moment（这一瞬间她正在做什么）：先写清她是站着、坐在哪、还是在走，
+  再写一个**做到一半**的具体动作 + 眼睛正看着什么东西。
+  动作要简单：一只手最多拿一样东西，不要多人互动、弯腰、跳跃、递东西。
+  **数清楚手**：前置自拍、对镜自拍、第一人称这三种，她有一只手正举着手机，
+  只剩一只手能拿东西；别的东西得放在桌上、地上或挂在身上，不会自己悬着。
+  表情不要单独写，让它从动作里带出来——咬着吸管、刚咬了一口在嚼、被风吹得眯起眼、
+  盯着手机屏幕笑出来、话说到一半、被什么逗得低头笑。
+  露脸的照片里她是自然耐看的：松弛、没防备，但不是丑照——不要闭着眼、不要满嘴食物、不要翻白眼。
+  不要出现这些摆拍动作：托腮、撩头发、歪头、嘟嘴、比耶、望向远方、回眸。
+- look（这一刻头发和脸的状态）：比如刘海被风吹开、马尾松了掉下来几缕、头发随手夹在脑后、
+  口罩挂在下巴、一边头发别在耳后、帽衫的帽子压着头发。默认素颜，嘴唇是本来的颜色。
+  脸色就是正常的脸色，不要每张都写鼻尖红、脸颊红、嘴唇干。
+  头发和脸是干的——除非文案写了淋雨或运动，不要写出汗、湿头发、满脸油光。
+  第一人称那张没有脸，这一项改写手或脚的样子（手背上的沙、指甲、袖口）。
+- light（现场的光）：先写这是一天里的什么时候（按文案来：上午、中午、傍晚、夜里），
+  再写唯一的主要光源和它在她身上的后果。白天在户外就是天光，不要写成亮着灯的夜市。
+  比如「便利店冷白顶灯，脸色发青」「背对夕阳，脸在暗处」「只有手机屏幕的光打在下巴上」。
+- around（画面里一样没人会特意摆的生活痕迹）：路人的半个身子、停着的电动车、
+  桌上的杯子和纸巾、她放在旁边的包和鞋、晾着的衣服、路牌栏杆。要符合地点，
+  一张写一样就够，不要张张都是垃圾。
+- flaw（这张照片哪里没拍好）选一个，{want} 张之间不要重复：
+  人不在画面中间 / 头顶被画面切掉 / 走动中拍的有点糊 / 画面是歪的 /
+  天空或灯过曝成一片白 / 夜里噪点明显 / 镜子上有水渍和指纹 / 画面下半截留了太多地面或桌面
+- home：这张是不是在她自己家里（true / false）。
+- bag：这一刻包是不是还背在身上（true / false）。走在路上、逛街、挤地铁是 true；
+  到了家、在工位或会议室坐下、在餐桌前吃饭，包已经放下了，是 false。
+
+整组的要求：
+1. {face_rule}
+2. 地点和细节必须来自文案，不要自己加文案里没有的大场面。
+   同一样东西（包、鞋、杯子）在一张图里只出现一次，位置前后别矛盾。
+3. 表情跟着文案的情绪走：累就是累，烦就是烦，真好笑才笑，不要每张都在笑，也不要每张都面无表情。
+   文案里有好笑、热闹、狼狈的时刻（被烫到、被逗笑、输了、被骂），就挑那一下来拍，
+   让至少一张里她的脸是「动着的」：笑出声、龇牙吸气、皱着脸、正在说话。
+4. 眼睛看镜头的那一张，她得对镜头有反应——多半是笑着的（咧嘴笑、憋着笑、边笑边说话）；
+   不要面无表情地盯着镜头，也不要板着脸、皱着脸对镜头。
+5. 在家里的画面，外出的包和鞋已经放下了，moment 和 around 里不要再写她背着包、穿着外出的鞋。
+
+只输出 JSON：
+{{"scenes": [{{"view": "…", "moment": "…", "look": "…", "light": "…", "around": "…", "flaw": "…", "home": false, "bag": true}}]}}"""
+
+
+# 视角：名字给文本模型选，说明由代码拼进画面描述。
+# 以前把说明也写在选项里，模型会把整段说明抄进 view 字段，画面描述一下长出一倍。
+_VIEWS: dict[str, str] = {
+    "前置自拍": "她伸直手臂举着手机自拍，只拍到胸口以上和身后的环境，脸偏在画面一侧",
+    "对镜自拍": "她对着镜子举手机拍，手机挡住一部分脸",
+    "朋友抓拍": "朋友在旁边顺手拍的，她没发现",
+    "朋友从身后拍": "朋友在她身后拍的，只看到背影或侧后方",
+    "第一人称": "她自己举着手机往前或往下拍，镜头里是她眼前的东西，只带到她的一只手或腿脚",
+    "定时拍": "手机立在一边定时拍的，离得远，人在画面里比较小",
+}
+
+
+def _view_text(view: str) -> str:
+    """「前置自拍」→「前置自拍（她伸直手臂…）」。模型没按名字填就原样用。"""
+    view = view.strip()
+    for name, desc in _VIEWS.items():
+        if view.startswith(name):
+            return f"{name}（{desc}）"
+    return view[:40]
+
+
+def _face_rule(want: int) -> str:
+    """一组里露脸的配额。全是清楚的正脸就是写真集，不是相册。"""
+    if want <= 1:
+        return "这一张不要正对镜头，眼睛看着手上的事。"
+    if want == 2:
+        return "两张里最多一张眼睛看镜头；另一张是侧脸、低头或背影。"
+    return (f"{want} 张里最多一张眼睛看镜头；至少一张完全看不到正脸"
+            "（背影、第一人称、或脸被手机/头发/帽檐挡住）；其余是侧脸或低头。")
+
+
+def _scene_text(item: Any) -> str:
+    """把模型给的 6 项拼成一句能直接交给生图模型、也能给人看的画面描述。
+
+    记录里 scenes 一直存的是字符串（界面显示、换一张都按字符串用），所以这里不改存储结构。
+    """
+    if isinstance(item, str):
+        return item.strip()
+    if not isinstance(item, dict):
+        return ""
+    g = lambda k: str(item.get(k) or "").strip().rstrip("。.；; ")  # noqa: E731
+    view, moment = g("view"), g("moment")
+    if not moment:
+        return ""
+    parts = [f"{_view_text(view)}：{moment}" if view else moment]
+    if g("look"):
+        parts.append(g("look"))
+    if g("light"):
+        parts.append(f"光线：{g('light')}")
+    if g("around"):
+        parts.append(f"画面里还拍进了{g('around')}")
+    if g("flaw"):
+        parts.append(f"这张没拍好的地方：{g('flaw')}")
+    yes = lambda k: str(item.get(k)).strip().lower() == "true"  # noqa: E731
+    # aigen._snap_prompt 认这两句话：在家就不背包、不穿外出的鞋；坐下了就不背包
+    if yes("home"):
+        parts.append(aigen.HOME_MARK)
+    elif "bag" in item and not yes("bag"):
+        parts.append(aigen.BAG_OFF_MARK)
+    return "。".join(parts) + "。"
 
 
 OUTFIT_PROMPT = """给下面这组照片定一套服装——同一条内容里的所有图都必须穿这一套。
@@ -238,9 +340,15 @@ OUTFIT_PROMPT = """给下面这组照片定一套服装——同一条内容里�
 要求：
 1. 一整套日常穿着：上衣、下装、鞋、随身配饰（包/帽/首饰），写清颜色和材质。
 2. 必须符合文案里的季节、地点、天气（夏天海边就别写羽绒服）。
-3. 一句话，60 字以内。**直接写穿着本身**，不要「她穿着一套…」这种开头，
-   写成「白色宽松棉麻衬衫、浅蓝直筒牛仔裤、白色帆布鞋、米色布袋」这样。
-4. 不解释、不提场景、不加引号。
+3. 一句话，60 字以内。**直接写穿着本身**，不要「她穿着一套…」这种开头。
+   身上穿的和出门带的分开写，中间用「；随身：」隔开，写成
+   「雾蓝色短袖针织衫、深灰直筒牛仔裤；随身：白色运动鞋、黑色斜挎小包」这样。
+   「随身：」后面放鞋、包、帽子、外套这些回到家就会脱下放下的东西。
+4. 是普通女生平时真会穿出门的一身：干净、合身、好看但不刻意，像优衣库/淘宝的基础款——
+   短袖、卫衣、针织开衫、牛仔裤、半裙、运动鞋、双肩包或斜挎小包都行。
+   每次换着来，颜色不要总是白/米/浅蓝；
+   **不要**默认写「白色宽松棉麻衬衫」「帆布托特包」「细银项链」这一套穿搭博主模板，也不要写得邋遢。
+5. 不解释、不提场景、不加引号。
 
 只输出这一句话。"""
 
@@ -273,18 +381,20 @@ def _plan_scenes(ch: dict[str, Any], caption: str, want: int) -> list[str]:
         appearance=(ch.get("appearance") or "（未填写）")[:300],
         caption=caption[:1200],
         want=want,
+        face_rule=_face_rule(want),
+        views="\n".join(f"  · {k} —— {v}" for k, v in _VIEWS.items()),
     )
     scenes: list[str] = []
     for _attempt in range(2):
         # 偶发 JSON 解析失败/返回条数不够时再试一次，别一下就退回兜底切句子
         try:
             raw = writer.chat([
-                {"role": "system", "content": "你是摄影指导，擅长把文案拆成可拍摄的画面清单，只输出 JSON。"},
+                {"role": "system", "content": "你在帮人回忆手机相册里的日常照片，只写看得见的东西，只输出 JSON。"},
                 {"role": "user", "content": prompt},
             ], json_mode=True, temperature=0.8, timeout=180)
             data = writer._extract_json(raw)
             if isinstance(data, dict):
-                scenes = [str(s).strip() for s in (data.get("scenes") or []) if str(s).strip()]
+                scenes = [t for t in (_scene_text(x) for x in (data.get("scenes") or [])) if t]
             if len(scenes) >= want:
                 break
         except Exception:  # noqa: BLE001 - 模型挂了也要能出图
@@ -376,6 +486,7 @@ def run_generation(pid: int, *, hint: str = "", account: dict | None = None,
                                             kind="inline", outfit=outfit,
                                             photo_style_name="snap",
                                             use_shot_table=False,
+                                            size=aigen.SNAP_SIZE,
                                             return_meta=True)
             except Exception as exc:  # noqa: BLE001 - 单张失败不拖死整条
                 _log(pid, f"第 {i + 1} 张失败：{type(exc).__name__}: {str(exc)[:120]}")
@@ -455,6 +566,7 @@ def regen_image(pid: int, index: int, *, account: dict | None = None,
         meta = aigen.generate_scene(ch, prompt_scene, account=account, kind="inline",
                                     outfit=outfit, photo_style_name="snap",
                                     use_shot_table=False,
+                                    size=aigen.SNAP_SIZE,
                                     return_meta=True)
         if not isinstance(meta, dict):
             meta = {"url": meta}
