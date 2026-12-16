@@ -520,7 +520,8 @@ def _run_photo_mode(article_id: int, art: dict[str, Any], acc: dict[str, Any],
         _set_stage(article_id, "images", f"正在生成第 {i}/{len(scenes)} 张人物图")
         log_append(article_id, f"生成第 {i} 张：{scene[:40]}")
         try:
-            url = aigen.generate_scene(ch, scene, account=acc, kind="inline")
+            url = aigen.generate_scene(ch, scene, account=acc, kind="inline",
+                                       photo_style_name="snap")
             uploads.append(url)
             log_append(article_id, f"第 {i} 张完成：{url}")
         except Exception as exc:  # noqa: BLE001

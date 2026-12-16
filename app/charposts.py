@@ -205,13 +205,16 @@ SCENE_PROMPT = """下面是一段要配图的文案，和它固定的人物。
 文案：
 {caption}
 
-请把它拆成 {want} 个**可以直接拍成照片的具体画面**，按时间顺序推进。
+请把它拆成 {want} 个**用手机随手能拍出来的画面**，按时间顺序推进。
 
-每个画面的要求：
-1. 写清**机位**（远景/中景/近景/俯拍/过肩/背影…）和**人物在做什么**，以及**在哪**。
-2. {want} 个画面之间机位不要重复，不要都是正面大头照。
-3. 画面里必须出现这个人；如果文案里提到吃的、用的、地点，画面要带上。
-4. 每条 20~40 字，写成一个完整的句子，不要编号、不要加「画面1」这种前缀。
+每个画面用一句话写清四件事：**视角 + 人物在做什么 + 在哪 + 表情**。
+1. 视角只从这四种里选，写在句子最前面：**手机自拍 / 对镜自拍 / 朋友在旁边抓拍 / 走路时顺手拍**。
+   例：`手机自拍：站在天桥栏杆边抬头看晚霞，笑了一下。`
+2. {want} 个画面之间视角尽量不要重复（一张自拍、一张抓拍、一张对镜这样错开）。
+3. 动作要简单自然：站着、坐着、走着、低头看手机、端着杯子、抬头看天。
+   **不要写复杂动作**：多人互动、弯腰、跳跃、复杂手势、递东西、整理衣物。
+4. 句子 25~45 字，不要编号、不要加「画面1」这种前缀。
+5. 画面要像真实一天里随手拍下的一瞬——能看到一点点生活细节（塑料袋、杯子、路灯、伞）。
 
 只输出 JSON：{{"scenes": ["……", "……"]}}"""
 
@@ -356,6 +359,8 @@ def run_generation(pid: int, *, hint: str = "", account: dict | None = None,
             try:
                 meta = aigen.generate_scene(ch, scene, account=account,
                                             kind="inline", outfit=outfit,
+                                            photo_style_name="snap",
+                                            use_shot_table=False,
                                             return_meta=True)
             except Exception as exc:  # noqa: BLE001 - 单张失败不拖死整条
                 _log(pid, f"第 {i + 1} 张失败：{type(exc).__name__}: {str(exc)[:120]}")
@@ -433,7 +438,9 @@ def regen_image(pid: int, index: int, *, account: dict | None = None,
             _log(pid, f"整组服装统一为：{outfit[:60]}")
 
         meta = aigen.generate_scene(ch, prompt_scene, account=account, kind="inline",
-                                    outfit=outfit, return_meta=True)
+                                    outfit=outfit, photo_style_name="snap",
+                                    use_shot_table=False,
+                                    return_meta=True)
         if not isinstance(meta, dict):
             meta = {"url": meta}
         images[index] = {
