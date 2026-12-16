@@ -430,6 +430,46 @@ def _sd_reference(cfg: dict[str, Any], base: str, prompt: str,
     return base64.b64decode(imgs[0])
 
 
+def _snap_prompt(*, scene: str, shot: str = "", action: str = "", expr: str = "",
+                 outfit: str = "") -> str:
+    """「手机随手拍」专用提示词（贴图号 / 人物日常）。
+
+    刻意写成短句白话，**不用** photo.prompt_block 那套摄影说明书：
+    实测（2026-12-16）那 600 字焦距/光圈/白平衡会把画面推向棚拍，
+    而且它按序号轮换的光线会跟场景打架（海边场景配上「室内顶灯」）。
+    这里只留「像不像真人用手机拍的」几条关键特征 + 反美颜的约束。
+    """
+    lines = [
+        "这是一张用手机随手拍的生活照——不是写真，不是广告，不是杂志大片。",
+        "手机原相机直出，没有美颜没有滤镜：皮肤有毛孔和细纹，肤色有点不均匀，头发有碎发。",
+        "构图不完美：画面有点歪，有轻微噪点，有一点点手抖。",
+        "光线就是当时现场的光，没有补光，暗部就让它暗着。",
+    ]
+    if outfit:
+        lines.append(f"她这一组都穿：{outfit}（不许换装、不许改颜色）。")
+    if shot:
+        lines.append(f"视角：{shot}。")
+    if action:
+        lines.append(f"动作：{action}。")
+    if expr:
+        lines.append(f"表情：{expr}。")
+    lines.append(f"场景：{scene}。")
+    lines.append(
+        "以参考图中的人物为原型，只保持五官和脸型一致（是同一个人）；"
+        "但不要把参考图里的妆感、磨皮、滤镜、美颜大眼带过来，五官比例照真人。"
+    )
+    lines.append(
+        "人体比例正常：头身比约 1:7，头不大不小，脖子长短自然，"
+        "手臂手掌大小正常，手指数量正确，四肢自然，关节不反折。"
+    )
+    lines.append(
+        "避免：摆拍、正对镜头摆姿势、标准假笑、网红脸、锥子脸、磨皮脸、"
+        "影楼写真、证件照。"
+        "画面里不要出现：磨皮塑料皮肤、CG 渲染感、完美对称的脸、多出来的手指、画面里任何文字水印。"
+    )
+    return "\n".join(lines)
+
+
 def generate_scene(character: dict[str, Any], scene: str, *,
                    account: dict | None = None, kind: str = "inline",
                    style: str = "", shot_index: int | None = None,
@@ -480,38 +520,42 @@ def generate_scene(character: dict[str, Any], scene: str, *,
             shot = action = expr = ""
         look = character.get("appearance") or ""
         st = style or character.get("scene_hint") or ""
-        # 摄影参数单独轮换：机位表管「从哪拍、人在干嘛」，photo 管「这光怎么来的、什么镜头」
         # photo_style_name 为空时用全局设置；人物号/贴图号传 snap（手机随手拍）
         ps = (photo_style_name or "").strip() or photo_style()
-        p = photo.plan(plan_idx, portrait=True, style=ps,
-                       look=look, scene_hint=st)
-        # 表情用机位表里配好的那条：它和机位/动作是一起挑的，photo 里的通用表情会让
-        # 「背着包往前走」配上「无奈叹气」这种别扭组合。
-        p.pop("expression", None)
-        prompt = (
-            "这是一张**手机随手拍的真实生活照**——不是影楼写真、不是杂志大片、不是广告图；"
-            "手机镜头拍的，构图随手，光线就是当时现场的光。\n"
-            "以参考图中的人物为原型，**只保持脸部特征一致**"
-            "（五官、脸型、眼睛、鼻子、嘴型、发型、发色、肤色），"
-            "是同一个人；姿态、机位、表情按下面的要求来，"
-            "不要照搬参考图的姿势和构图。\n"
-            "人物比例必须正常：头身比约 1:7，头不大不小，脖子长短自然，"
-            "肩膀和胯不夸张，手臂、手掌、脚的大小正常，脸不变形。\n"
-            + (outfit_line if outfit
-               else "服装：按下面的场景自行搭配一套日常穿着。\n")
-            + ((f"机位：{shot}。\n动作：{action}。\n表情：{expr}。\n") if shot or action or expr else "")
-            + f"场景：{scene}。\n"
-            + photo.prompt_block(p, portrait=True) + "\n"
-            # 明确禁止模型偷懒回到"证件照"构图
-            + "避免：正面大头照、证件照式构图、正对镜头摆拍、影楼写真感、重复上一张的角度。\n"
-            + "如果画面里出现手机或自拍的手臂：手和手指要画得自然，手臂不能扭曲，手机不能变形。\n"
-            + ("不要穿参考图里那件衣服，按上面指定的服装来。\n" if outfit else "")
-            # 穿模是全身图最容易翻的车：给正向的解剖约束，别只堆否定词
-            + photo.ANATOMY_RULE + "\n"
-            # 服装/尺度：开关关着就是平台能发的写法，开着是「性感但服装盖住关键部位」
-            + _dress_clause(cfg) + "\n"
-            + _negative_clause(cfg, portrait=True)
-        )
+        if ps == "snap":
+            # 手机随手拍：走短句白话的 _snap_prompt，不走摄影说明书（见该函数注释）
+            prompt = _snap_prompt(scene=scene, shot=shot, action=action, expr=expr,
+                                  outfit=outfit)
+        else:
+            # 摄影参数单独轮换：机位表管「从哪拍、人在干嘛」，photo 管「这光怎么来的、什么镜头」
+            p = photo.plan(plan_idx, portrait=True, style=ps,
+                           look=look, scene_hint=st)
+            # 表情用机位表里配好的那条：它和机位/动作是一起挑的，photo 里的通用表情会让
+            # 「背着包往前走」配上「无奈叹气」这种别扭组合。
+            p.pop("expression", None)
+            prompt = (
+                "这是一张写实的照片，不是影楼写真、不是杂志大片、不是广告图。\n"
+                "以参考图中的人物为原型，**只保持脸部特征一致**"
+                "（五官、脸型、眼睛、鼻子、嘴型、发型、发色、肤色），"
+                "是同一个人；姿态、机位、表情按下面的要求来，"
+                "不要照搬参考图的姿势和构图。\n"
+                "人物比例必须正常：头身比约 1:7，头不大不小，脖子长短自然，"
+                "肩膀和胯不夸张，手臂、手掌、脚的大小正常，脸不变形。\n"
+                + (outfit_line if outfit
+                   else "服装：按下面的场景自行搭配一套日常穿着。\n")
+                + ((f"机位：{shot}。\n动作：{action}。\n表情：{expr}。\n") if shot or action or expr else "")
+                + f"场景：{scene}。\n"
+                + photo.prompt_block(p, portrait=True) + "\n"
+                # 明确禁止模型偷懒回到"证件照"构图
+                + "避免：正面大头照、证件照式构图、正对镜头摆拍、影楼写真感、重复上一张的角度。\n"
+                + "如果画面里出现手机或自拍的手臂：手和手指要画得自然，手臂不能扭曲，手机不能变形。\n"
+                + ("不要穿参考图里那件衣服，按上面指定的服装来。\n" if outfit else "")
+                # 穿模是全身图最容易翻的车：给正向的解剖约束，别只堆否定词
+                + photo.ANATOMY_RULE + "\n"
+                # 服装/尺度：开关关着就是平台能发的写法，开着是「性感但服装盖住关键部位」
+                + _dress_clause(cfg) + "\n"
+                + _negative_clause(cfg, portrait=True)
+            )
         provider = cfg.get("provider")
         if provider == "dashscope":
             raw = _dashscope_reference(cfg, base, prompt, refs)
