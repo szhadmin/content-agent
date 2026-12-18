@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import aigen, analytics, characters, charposts, checks, cover as cover_mod, db, images, personas, photo, pipeline, render, scheduler, security, topic_score, topics, writer
+from . import aigen, analytics, characters, charposts, checks, cover as cover_mod, db, images, personas, photo, pipeline, render, scheduler, security, studio, topic_score, topics, writer
 from .prompts import DEFAULT_STYLE_PROMPT
 from .settings import (
     APP_NAME,
@@ -67,6 +67,9 @@ async def lifespan(app: FastAPI):
         db.execute("UPDATE articles SET status='failed', stage='failed', "
                    "error='服务重启，生成中断，请点「重新写一篇」' WHERE status='generating'")
         log.info("已把 %d 篇中断的生成任务标为失败", len(stale))
+    broken = studio.fail_interrupted()
+    if broken:
+        log.info("已把 %d 个中断的生图任务标为失败", broken)
     task = asyncio.create_task(scheduler.loop(30))
     log.info("%s 已启动", APP_NAME)
     try:
@@ -1120,6 +1123,174 @@ async def api_charpost_delete(pid: int, request: Request):
     if redirect:
         return redirect
     charposts.delete_post(pid)
+    return ok()
+
+
+# --------------------------------------------------------------------------
+# 生图工作室：一句话 → AI 扩写提示词 → 确认 → 批量后台出图
+# --------------------------------------------------------------------------
+
+# 同时最多跑几张图；多出来的在这里排队（先提交的先跑）
+_studio_sem = asyncio.Semaphore(studio.CONCURRENCY)
+# create_task 只被事件循环弱引用，不留一份会被 GC 掉
+_studio_tasks: set[asyncio.Task] = set()
+
+
+def _studio_spawn(coro) -> None:
+    t = asyncio.create_task(coro)
+    _studio_tasks.add(t)
+    t.add_done_callback(_studio_tasks.discard)
+
+
+async def _bg_studio_job(jid: int) -> None:
+    async with _studio_sem:
+        try:
+            await asyncio.to_thread(studio.run_job, jid)
+        except Exception:  # noqa: BLE001
+            log.exception("生图任务异常 job=%s", jid)
+
+
+async def _bg_studio_reply(sid: int) -> None:
+    try:
+        await asyncio.to_thread(studio.run_reply, sid)
+    except Exception:  # noqa: BLE001
+        log.exception("提示词扩写异常 session=%s", sid)
+
+
+def _studio_state(sid: int) -> dict[str, Any]:
+    return {"session": studio.get_session(sid), "jobs": studio.list_jobs(sid)}
+
+
+@app.get("/studio", response_class=HTMLResponse)
+async def studio_page(request: Request):
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    img_ok, img_hint = aigen.available()
+    ref_ok, ref_hint = aigen.reference_ready()
+    return render_page(request, "studio.html", user=user, active="studio",
+                       img_ok=img_ok, img_hint=img_hint, ref_ok=ref_ok, ref_hint=ref_hint,
+                       sizes=studio.SIZES, default_size=studio.DEFAULT_SIZE,
+                       concurrency=studio.CONCURRENCY, max_refs=studio.MAX_REFS,
+                       max_attach=studio.MAX_ATTACH)
+
+
+@app.get("/api/studio/sessions")
+async def api_studio_sessions(request: Request):
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    return ok(sessions=studio.list_sessions())
+
+
+@app.post("/api/studio/sessions")
+async def api_studio_session_create(request: Request):
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    sid = studio.create_session()
+    return ok(id=sid, **_studio_state(sid))
+
+
+@app.get("/api/studio/sessions/{sid}")
+async def api_studio_session_get(sid: int, request: Request):
+    """前端轮询用：会话（对话 + 卡片）和它的全部任务。"""
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    if not studio.get_session(sid):
+        return fail("会话不存在", 404)
+    return ok(**_studio_state(sid))
+
+
+@app.post("/api/studio/sessions/{sid}/delete")
+async def api_studio_session_delete(sid: int, request: Request):
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    studio.delete_session(sid)
+    return ok()
+
+
+@app.post("/api/studio/sessions/{sid}/chat")
+async def api_studio_chat(sid: int, request: Request):
+    """发一句话：{text, images}。立刻返回，AI 在后台写，前端轮询会话拿结果。"""
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    body = await request.json()
+    try:
+        studio.add_user_message(sid, body.get("text") or "", body.get("images") or [])
+    except ValueError as exc:
+        return fail(str(exc))
+    _studio_spawn(_bg_studio_reply(sid))
+    return ok(**_studio_state(sid))
+
+
+@app.post("/api/studio/sessions/{sid}/refs")
+async def api_studio_refs(sid: int, request: Request):
+    """设置出图参考图（锁人）：{refs: [/media/uploads/..]}。"""
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    if not studio.get_session(sid):
+        return fail("会话不存在", 404)
+    body = await request.json()
+    return ok(refs=studio.set_refs(sid, body.get("refs") or []))
+
+
+@app.post("/api/studio/sessions/{sid}/card")
+async def api_studio_card(sid: int, request: Request):
+    """手改一张提示词卡片：{mid, cid, prompt, negative}。"""
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    body = await request.json()
+    try:
+        card = studio.update_card(sid, str(body.get("mid") or ""), str(body.get("cid") or ""),
+                                  prompt=body.get("prompt"), negative=body.get("negative"))
+    except ValueError as exc:
+        return fail(str(exc))
+    return ok(card=card)
+
+
+@app.post("/api/studio/sessions/{sid}/jobs")
+async def api_studio_jobs_create(sid: int, request: Request):
+    """提交生图：{items: [{title, prompt, negative, size, use_ref, count}]}。全部后台跑。"""
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    if not aigen.available()[0]:
+        return fail(aigen.available()[1] or "生图服务没配好，先去设置页配一下")
+    body = await request.json()
+    try:
+        ids = studio.create_jobs(sid, body.get("items") or [])
+    except ValueError as exc:
+        return fail(str(exc))
+    for jid in ids:
+        _studio_spawn(_bg_studio_job(jid))
+    return ok(ids=ids, jobs=studio.list_jobs(sid))
+
+
+@app.post("/api/studio/jobs/{jid}/retry")
+async def api_studio_job_retry(jid: int, request: Request):
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    try:
+        job = studio.retry_job(jid)
+    except ValueError as exc:
+        return fail(str(exc))
+    _studio_spawn(_bg_studio_job(jid))
+    return ok(job=job)
+
+
+@app.post("/api/studio/jobs/{jid}/delete")
+async def api_studio_job_delete(jid: int, request: Request):
+    user, redirect = guard(request)
+    if redirect:
+        return redirect
+    studio.delete_job(jid)
     return ok()
 
 

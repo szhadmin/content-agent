@@ -169,6 +169,36 @@ CREATE TABLE IF NOT EXISTS char_posts (
     updated_at   TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_char_posts ON char_posts(character_id, id);
+
+-- 生图工作室：一个会话 = 一段「说想法 → AI 扩写提示词 → 追改」的对话。
+-- messages 是 JSON 数组：[{id, role, text, images:[url], cards:[{id,title,prompt,negative}], at}]
+CREATE TABLE IF NOT EXISTS studio_sessions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    title       TEXT NOT NULL DEFAULT '',
+    messages    TEXT NOT NULL DEFAULT '[]',
+    ref_images  TEXT NOT NULL DEFAULT '[]',  -- 出图时传给生图模型的参考图（锁人）
+    status      TEXT NOT NULL DEFAULT 'idle', -- idle | thinking
+    error       TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+
+-- 生图任务：一行一张图。提交时把提示词、参考图定格下来，之后会话怎么改都不影响它。
+CREATE TABLE IF NOT EXISTS studio_jobs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id  INTEGER NOT NULL,
+    title       TEXT NOT NULL DEFAULT '',
+    prompt      TEXT NOT NULL,
+    negative    TEXT NOT NULL DEFAULT '',
+    ref_images  TEXT NOT NULL DEFAULT '[]',
+    size        TEXT NOT NULL DEFAULT '1024x1536',
+    status      TEXT NOT NULL DEFAULT 'queued', -- queued | running | done | failed
+    url         TEXT NOT NULL DEFAULT '',
+    error       TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_studio_jobs ON studio_jobs(session_id, id);
 """
 
 

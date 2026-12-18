@@ -793,7 +793,7 @@ def _extract_image(d: dict) -> bytes:
 
 
 def _text_image(cfg: dict[str, Any], prompt: str, *, prefix: str = "ai",
-                portrait: bool = False) -> str:
+                portrait: bool = False, size: str = "") -> str:
     """纯文字生图（三种后端）。人物一致性做不到，只能靠提示词描述长相。
 
     SD 有独立的 negative_prompt 字段，这里直接把 photo 的负向词表接上去——
@@ -802,13 +802,15 @@ def _text_image(cfg: dict[str, Any], prompt: str, *, prefix: str = "ai",
     provider = cfg.get("provider") or "images"
     base = (cfg.get("base_url") or "").rstrip("/")
     model = cfg.get("model") or ""
+    # size 留空 = 各后端原来的默认尺寸（文章配图那套），调用方不传就和以前完全一样
+    w, h = _parse_size(size) if size else (0, 0)
 
     if provider == "sd":
         d = _post(f"{base}/sdapi/v1/txt2img", cfg, {
             "prompt": prompt,
             "negative_prompt": ", ".join(photo.negative_terms(portrait=portrait)
                                          + (_NSFW_NEG if nsfw_on(cfg) else [])),
-            "width": 1024, "height": 576, "steps": 24, "n_iter": 1,
+            "width": w or 1024, "height": h or 576, "steps": 24, "n_iter": 1,
             **_nsfw_params(cfg),
         })
         imgs = d.get("images") or []
@@ -822,7 +824,9 @@ def _text_image(cfg: dict[str, Any], prompt: str, *, prefix: str = "ai",
             "model": model or "wanx-v1",
             "input": {"prompt": prompt},
             "parameters": {
-                "size": "1280*720",
+                # 万相只认固定几档尺寸，按横竖方就近取
+                "size": ("1280*720" if not size or w > h
+                         else "720*1280" if h > w else "1024*1024"),
                 "n": 1,
                 # 结构类负向词：万相白名单里有 negative_prompt，塞 nsfw 才会 400
                 "negative_prompt": "，".join(photo.negative_terms(portrait=portrait)[:24]),
@@ -846,11 +850,76 @@ def _text_image(cfg: dict[str, Any], prompt: str, *, prefix: str = "ai",
         raise RuntimeError("万相生图超时（90s）")
 
     # 默认 OpenAI images 兼容（智谱/OpenAI/SiliconFlow）
-    d = _post(f"{base}/images/generations", cfg, {
-        "model": model, "prompt": prompt, "size": "1024x1024", "n": 1,
-        **_nsfw_params(cfg),
-    })
+    try:
+        d = _post(f"{base}/images/generations", cfg, {
+            "model": model, "prompt": prompt, "size": size or "1024x1024", "n": 1,
+            **_nsfw_params(cfg),
+        })
+    except RuntimeError as exc:
+        # 不是每个模型都吃竖版/横版尺寸（cogview 就只认它自己那几档）：
+        # 尺寸被拒就退回方图，总比整张失败强
+        if not size or size == "1024x1024" or not str(exc).startswith("生图接口 4"):
+            raise
+        d = _post(f"{base}/images/generations", cfg, {
+            "model": model, "prompt": prompt, "size": "1024x1024", "n": 1,
+            **_nsfw_params(cfg),
+        })
     return _save_image(_extract_image(d), prefix=prefix)
+
+
+def _parse_size(size: str) -> tuple[int, int]:
+    m = re.fullmatch(r"\s*(\d{3,4})\s*[x*×]\s*(\d{3,4})\s*", size or "")
+    if not m:
+        raise RuntimeError(f"尺寸格式不对：{size}")
+    return int(m.group(1)), int(m.group(2))
+
+
+# 带参考图出图时垫在提示词前面的那句：只锁人，别的全听提示词的。
+_REF_LOCK = ("以参考图中的人物为原型，是同一个人：保持脸部特征、发型、发色、肤色和身材一致；"
+             "场景、姿势、服装、光线全部按下面的描述来，不要照搬参考图的构图和背景。\n")
+
+
+def generate_direct(prompt: str, *, refs: list[str] | None = None,
+                    size: str = "1024x1536", negative: str = "") -> dict[str, Any]:
+    """按**现成的提示词**出一张图（生图工作室用）。返回 {url, used_reference}。
+
+    和 generate()/generate_scene() 的区别：那两个是「给个话题/场景，我来拼提示词」；
+    这里提示词已经由人确认过了，一个字都不加工，只做两件事——
+      · 有参考图：垫一句「锁人」指令，走各后端的参考图接口
+      · 负向词：SD/万相有独立字段的走字段，其它后端拼成「避免：…」接在后面
+    有参考图但后端不支持时**直接报错**，不悄悄降级成文生图——
+    用户要的是「这个人」，换了张脸还报成功等于骗人。
+    """
+    ok, msg = available()
+    if not ok:
+        raise RuntimeError(msg)
+    prompt = (prompt or "").strip()
+    if not prompt:
+        raise RuntimeError("提示词是空的")
+    cfg = image_config()
+    base = (cfg.get("base_url") or "").rstrip("/")
+    provider = cfg.get("provider") or "images"
+    _parse_size(size)
+    negative = (negative or "").strip()
+    refs = [u for u in (refs or []) if u]
+
+    if not refs:
+        full = prompt + (f"\n避免：{negative}" if negative and provider == "images" else "")
+        return {"url": _text_image(cfg, full, prefix="studio", portrait=True, size=size),
+                "used_reference": False}
+
+    can_ref, why = reference_ready(cfg)
+    if not can_ref:
+        raise RuntimeError(why)
+    full = _REF_LOCK + prompt
+    if provider == "dashscope":
+        raw = _dashscope_reference(cfg, base, full, refs)
+    elif provider == "sd":
+        raw = _sd_reference(cfg, base, full, refs)
+    else:
+        raw = _openai_reference(cfg, base, full + (f"\n避免：{negative}" if negative else ""),
+                                refs, size=size)
+    return {"url": _save_image(raw, prefix="studio"), "used_reference": True}
 
 
 def generate(topic: str, account: dict | None = None, *, kind: str = "inline",

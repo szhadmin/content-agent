@@ -1,0 +1,490 @@
+{% extends "base.html" %}
+{% block title %}生图 · {{ APP_NAME }}{% endblock %}
+{% block main %}
+<style>
+.st-top{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.st-sess{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.st-sess select{min-width:220px;max-width:340px}
+.st-grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:18px;align-items:start}
+@media (max-width:980px){.st-grid{grid-template-columns:minmax(0,1fr)}}
+.st-chat{display:flex;flex-direction:column;gap:12px;min-height:240px;max-height:calc(100vh - 330px);overflow-y:auto;padding-right:4px}
+.st-msg{max-width:100%}
+.st-msg.user{align-self:flex-end;max-width:88%;background:var(--brand-soft);border-radius:14px 14px 4px 14px;padding:9px 14px;white-space:pre-wrap}
+.st-msg.ai .st-say{color:var(--ink2);margin:0 0 8px;white-space:pre-wrap}
+.st-msg.err{color:var(--err);background:var(--err-soft);border-radius:10px;padding:8px 12px;font-size:13px}
+.st-thumbs{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.st-thumb{position:relative;width:64px;height:64px;border-radius:8px;overflow:hidden;border:1px solid var(--line);background:#f3f4f7;flex:0 0 auto}
+.st-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.st-thumb button{position:absolute;top:2px;right:2px;min-height:0;width:18px;height:18px;padding:0;border-radius:50%;border:none;background:rgba(0,0,0,.55);color:#fff;font-size:12px;line-height:1}
+.st-card{border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:10px;background:#fcfcfe}
+.st-card-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}
+.st-card-head b{font-size:13.5px}
+.st-card textarea{width:100%;font-size:13px;line-height:1.7;min-height:150px}
+.st-card textarea.neg{min-height:0;height:54px;color:var(--ink2);margin-top:6px}
+.st-card-foot{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px}
+.st-card-foot select{width:auto;padding:5px 8px;font-size:12.5px}
+.st-card-foot label{font-size:12.5px;color:var(--ink2);display:inline-flex;align-items:center;gap:4px}
+.st-card-foot .sp{flex:1}
+.st-compose{border-top:1px solid var(--line2);margin-top:12px;padding-top:12px}
+.st-compose textarea{width:100%;min-height:64px;font-size:14px}
+.st-compose-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap}
+.st-chips{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 2px}
+.st-chips button{min-height:0;padding:4px 10px;font-size:12.5px;border-radius:20px;color:var(--ink2)}
+.st-jobs{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.st-job{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#fff;display:flex;flex-direction:column}
+.st-job-pic{aspect-ratio:2/3;background:#f3f4f7;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:8px;color:var(--ink3);font-size:12.5px;text-align:center;padding:8px}
+.st-job-pic.has{padding:0;cursor:zoom-in}
+.st-job-pic img{width:100%;height:100%;object-fit:cover;display:block}
+.st-job-pic.fail{color:var(--err);background:var(--err-soft);font-size:12px;line-height:1.5;overflow:auto}
+.st-job-meta{padding:6px 8px 8px}
+.st-job-title{font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.st-job-acts{display:flex;gap:4px;flex-wrap:wrap;margin-top:4px}
+.st-job-acts button{min-height:0;padding:2px 7px;font-size:11.5px;border-radius:6px}
+</style>
+
+<div class="st-top">
+  <div>
+    <h1>生图</h1>
+    <p class="sub">说一句想要什么图，AI 把提示词补全；你看着改、点头了再出图。可以一次提交很多张，后台同时跑 {{ concurrency }} 张，其余排队。</p>
+  </div>
+  <div class="st-sess">
+    <select id="st-sel" aria-label="会话"></select>
+    <button id="st-new">+ 新会话</button>
+    <button id="st-del" class="ghost danger">删除</button>
+  </div>
+</div>
+
+{% if not img_ok %}
+<div class="card warn-card"><b>⚠ 还不能出图</b><p class="hint">{{ img_hint }}（写提示词不受影响）</p></div>
+{% endif %}
+
+<div class="st-grid">
+  <div class="card">
+    <div class="st-chat" id="st-chat"></div>
+    <div class="st-compose">
+      <div class="st-thumbs" id="st-attach"></div>
+      <textarea id="st-input" placeholder="想要什么图？一句话就行，比如：健身房对镜自拍，手机挡脸，练背视角。Enter 发送，Shift+Enter 换行，可以直接粘贴图片"></textarea>
+      <div class="st-compose-foot">
+        <div class="btnrow">
+          <button id="st-attach-btn" class="sm btn">＋ 给 AI 看图</button>
+          <span class="hint" style="margin:0">参考图的感觉 / 让它看结果图挑毛病</span>
+        </div>
+        <button id="st-send" class="primary">发送</button>
+      </div>
+      <input type="file" id="st-file" accept="image/*" multiple hidden />
+    </div>
+  </div>
+
+  <div>
+    <div class="card tight">
+      <h2>出图参考图（锁人）</h2>
+      <p class="hint" style="margin-top:-6px">放在这里的图会传给生图模型：画出来是同一个人，场景、姿势、衣服按提示词换。不放就是纯文生图。最多 {{ max_refs }} 张。</p>
+      {% if not ref_ok %}<p class="hint warn">{{ ref_hint }}</p>{% endif %}
+      <div class="st-thumbs" id="st-refs"></div>
+      <div class="btnrow" style="margin-top:8px">
+        <button id="st-ref-btn" class="sm btn">＋ 上传参考图</button>
+      </div>
+      <input type="file" id="st-ref-file" accept="image/*" multiple hidden />
+    </div>
+
+    <div class="card tight">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <h2 style="margin:0">生成结果</h2>
+        <span class="hint" id="st-jobstat" style="margin:0"></span>
+      </div>
+      <div class="st-jobs" id="st-jobs" style="margin-top:12px"></div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const SIZES = {{ sizes|tojson }};
+const DEFAULT_SIZE = {{ default_size|tojson }};
+const MAX_REFS = {{ max_refs }};
+const MAX_ATTACH = {{ max_attach }};
+const EXAMPLES = [
+  '健身房对镜自拍，手机挡脸，要真实的手机随手拍质感',
+  '早上刚到公司，洗手台镜子前的通勤穿搭自拍，来一组',
+  '韩系雪地写真，抓拍为主，中近远景都要，给我四个镜头',
+];
+
+let sid = Number(localStorage.getItem('studio_sid') || 0);
+let session = null;
+let jobs = [];
+let attach = [];          // 这条消息要带给 AI 看的图
+let timer = null;
+let jobsSig = '';
+
+const chatEl = $('#st-chat'), jobsEl = $('#st-jobs'), selEl = $('#st-sel');
+const img = u => withPrefix(u);
+
+/* ---------------- 会话 ---------------- */
+
+async function loadSessions() {
+  const d = await api('/api/studio/sessions', undefined, 'GET');
+  const list = d.sessions || [];
+  selEl.innerHTML = list.map(s =>
+    `<option value="${s.id}">${esc(s.title || '新会话')}${s.done ? ' · ' + s.done + ' 张' : ''}${s.active ? ' · 生成中' : ''}</option>`
+  ).join('') || '<option value="0">（还没有会话）</option>';
+  if (sid && list.some(s => s.id === sid)) selEl.value = String(sid);
+  return list;
+}
+
+async function openSession(id) {
+  sid = id;
+  localStorage.setItem('studio_sid', String(id));
+  chatEl.innerHTML = '';
+  jobsSig = '';
+  attach = []; renderAttach();
+  await refresh();
+  selEl.value = String(id);
+}
+
+async function newSession() {
+  const d = await api('/api/studio/sessions', {});
+  await loadSessions();
+  await openSession(d.id);
+}
+
+async function refresh() {
+  if (!sid) return;
+  const d = await api('/api/studio/sessions/' + sid, undefined, 'GET');
+  session = d.session; jobs = d.jobs || [];
+  renderChat(); renderRefs(); renderJobs();
+  schedule();
+}
+
+/* 有东西在跑才轮询；全停了就不打扰服务器 */
+function schedule() {
+  clearTimeout(timer);
+  const active = session && (session.status === 'thinking' ||
+    jobs.some(j => j.status === 'queued' || j.status === 'running'));
+  if (active) timer = setTimeout(() => refresh().catch(() => schedule()), 2500);
+}
+
+/* ---------------- 对话 ---------------- */
+
+function sizeOptions(cur) {
+  return Object.keys(SIZES).map(k =>
+    `<option value="${k}" ${k === cur ? 'selected' : ''}>${SIZES[k]}</option>`).join('');
+}
+
+function cardHtml(m, c) {
+  const size = localStorage.getItem('studio_size') || DEFAULT_SIZE;
+  return `<div class="st-card" data-mid="${m.id}" data-cid="${c.id}">
+    <div class="st-card-head"><b>${esc(c.title)}</b><span class="hint js-saved" style="margin:0">${c.edited ? '已手改' : ''}</span></div>
+    <textarea class="js-prompt" spellcheck="false">${esc(c.prompt)}</textarea>
+    <textarea class="neg js-neg" spellcheck="false" placeholder="反向词（可留空）">${esc(c.negative || '')}</textarea>
+    <div class="st-card-foot">
+      <select class="js-size" title="画幅">${sizeOptions(size)}</select>
+      <select class="js-count" title="出几张">${[1, 2, 3, 4].map(n => `<option value="${n}">${n} 张</option>`).join('')}</select>
+      <label class="js-refwrap"><input type="checkbox" class="js-useref" checked /> 用参考图</label>
+      <span class="sp"></span>
+      <button class="sm btn js-copy">复制</button>
+      <button class="primary sm btn js-go">生成</button>
+    </div>
+  </div>`;
+}
+
+function msgHtml(m) {
+  const pics = (m.images || []).map(u =>
+    `<a class="st-thumb" href="${img(u)}" target="_blank"><img src="${img(u)}" alt="" /></a>`).join('');
+  if (m.role === 'user') {
+    return `<div class="st-msg user" data-id="${m.id}">${esc(m.text)}${pics ? `<div class="st-thumbs">${pics}</div>` : ''}</div>`;
+  }
+  const cards = (m.cards || []).map(c => cardHtml(m, c)).join('');
+  const all = (m.cards || []).length > 1
+    ? `<div class="btnrow" style="justify-content:flex-end"><button class="sm btn js-goall">这 ${(m.cards || []).length} 条全部生成</button></div>` : '';
+  return `<div class="st-msg ai" data-id="${m.id}">${m.text ? `<p class="st-say">${esc(m.text)}</p>` : ''}${cards}${all}</div>`;
+}
+
+/* 只追加没渲染过的消息：重画会把正在改的文本框内容冲掉 */
+function renderChat() {
+  const msgs = session.messages || [];
+  $$('.st-tmp', chatEl).forEach(el => el.remove());
+  let added = false;
+  for (const m of msgs) {
+    if (chatEl.querySelector(`.st-msg[data-id="${m.id}"]`)) continue;
+    chatEl.insertAdjacentHTML('beforeend', msgHtml(m));
+    added = true;
+  }
+  if (!msgs.length) {
+    chatEl.insertAdjacentHTML('beforeend', `<div class="st-tmp empty" style="padding:24px 0">
+      <p class="hint">不用写细节。说个大概，剩下的 AI 补；不满意就接着说「换个姿势」「调亮一点」「再来一组」。</p>
+      <div class="st-chips">${EXAMPLES.map(e => `<button class="js-eg">${esc(e)}</button>`).join('')}</div></div>`);
+  }
+  if (session.status === 'thinking') {
+    chatEl.insertAdjacentHTML('beforeend', '<div class="st-tmp hint"><span class="spin"></span> AI 正在写提示词…</div>');
+    added = true;
+  } else if (session.error) {
+    chatEl.insertAdjacentHTML('beforeend', `<div class="st-tmp st-msg err">${esc(session.error)}</div>`);
+    added = true;
+  }
+  const thinking = session.status === 'thinking';
+  $('#st-send').disabled = thinking;
+  $$('.js-prompt,.js-neg', chatEl).forEach(t => { t.readOnly = thinking; });
+  syncRefToggles();
+  if (added) chatEl.scrollTop = chatEl.scrollHeight;
+}
+
+function syncRefToggles() {
+  const has = (session.ref_images || []).length > 0;
+  $$('.js-refwrap', chatEl).forEach(el => { el.style.display = has ? '' : 'none'; });
+}
+
+function cardItem(card) {
+  return {
+    title: $('b', card).textContent,
+    prompt: $('.js-prompt', card).value.trim(),
+    negative: $('.js-neg', card).value.trim(),
+    size: $('.js-size', card).value,
+    count: Number($('.js-count', card).value || 1),
+    use_ref: $('.js-useref', card).checked,
+  };
+}
+
+async function submitCards(cards, btn) {
+  const items = cards.map(cardItem).filter(it => it.prompt);
+  if (!items.length) return toast('提示词是空的', 'err');
+  busy(btn, true, '提交中…');
+  try {
+    const d = await api(`/api/studio/sessions/${sid}/jobs`, { items });
+    jobs = d.jobs || jobs;
+    renderJobs(); schedule();
+    toast(`已提交 ${d.ids.length} 张，后台生成中`);
+  } catch (e) { toast(e.message, 'err'); }
+  busy(btn, false);
+}
+
+chatEl.addEventListener('click', ev => {
+  const t = ev.target;
+  if (t.classList.contains('js-eg')) { $('#st-input').value = t.textContent; $('#st-input').focus(); return; }
+  const card = t.closest('.st-card');
+  if (t.classList.contains('js-go') && card) return submitCards([card], t);
+  if (t.classList.contains('js-goall')) return submitCards($$('.st-card', t.closest('.st-msg')), t);
+  if (t.classList.contains('js-copy') && card) {
+    navigator.clipboard.writeText($('.js-prompt', card).value).then(() => toast('已复制'), () => toast('复制失败', 'err'));
+  }
+});
+
+/* 手改卡片：失焦即存，下一轮 AI 看到的就是改过的版本 */
+chatEl.addEventListener('change', async ev => {
+  const t = ev.target, card = t.closest('.st-card');
+  if (!card) return;
+  if (t.classList.contains('js-size')) { localStorage.setItem('studio_size', t.value); return; }
+  if (!t.classList.contains('js-prompt') && !t.classList.contains('js-neg')) return;
+  try {
+    await api(`/api/studio/sessions/${sid}/card`, {
+      mid: card.dataset.mid, cid: card.dataset.cid,
+      prompt: $('.js-prompt', card).value, negative: $('.js-neg', card).value,
+    });
+    $('.js-saved', card).textContent = '已手改';
+  } catch (e) { toast('没存上：' + e.message, 'err'); }
+});
+
+/* ---------------- 发消息 / 附图 ---------------- */
+
+async function upload(file) {
+  const fd = new FormData();
+  fd.append('file', file, file.name || 'paste.png');
+  const r = await fetch(withPrefix('/api/upload'), { method: 'POST', body: fd });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || d.ok === false) throw new Error(d.error || '上传失败 ' + r.status);
+  return d.url;
+}
+
+async function uploadMany(files) {
+  const out = [];
+  for (const f of files) {
+    try { out.push(await upload(f)); } catch (e) { toast(e.message, 'err'); }
+  }
+  return out;
+}
+
+function renderAttach() {
+  $('#st-attach').innerHTML = attach.map((u, i) =>
+    `<div class="st-thumb"><img src="${img(u)}" alt="" /><button data-i="${i}" title="移除">×</button></div>`).join('');
+}
+
+function addAttach(urls) {
+  for (const u of urls) if (!attach.includes(u)) attach.push(u);
+  if (attach.length > MAX_ATTACH) { attach = attach.slice(0, MAX_ATTACH); toast(`一次最多给 AI 看 ${MAX_ATTACH} 张`); }
+  renderAttach();
+}
+
+$('#st-attach').onclick = ev => {
+  if (ev.target.dataset.i === undefined) return;
+  attach.splice(Number(ev.target.dataset.i), 1); renderAttach();
+};
+$('#st-attach-btn').onclick = () => $('#st-file').click();
+$('#st-file').onchange = async ev => {
+  addAttach(await uploadMany(Array.from(ev.target.files || [])));
+  ev.target.value = '';
+};
+$('#st-input').addEventListener('paste', async ev => {
+  const files = Array.from(ev.clipboardData?.files || []).filter(f => f.type.startsWith('image/'));
+  if (!files.length) return;
+  ev.preventDefault();
+  addAttach(await uploadMany(files));
+});
+
+async function send() {
+  const text = $('#st-input').value.trim();
+  if (!text && !attach.length) return;
+  if (session && session.status === 'thinking') return;
+  const btn = $('#st-send');
+  btn.disabled = true;
+  try {
+    const images = attach.slice();   // 新建会话会清空附图，先留一份
+    if (!sid) await newSession();
+    const d = await api(`/api/studio/sessions/${sid}/chat`, { text, images });
+    $('#st-input').value = '';
+    attach = []; renderAttach();
+    session = d.session; jobs = d.jobs || jobs;
+    renderChat(); schedule();
+    loadSessions().catch(() => {});
+  } catch (e) { toast(e.message, 'err'); btn.disabled = false; }
+}
+$('#st-send').onclick = send;
+$('#st-input').addEventListener('keydown', ev => {
+  if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); send(); }
+});
+
+/* ---------------- 出图参考图 ---------------- */
+
+function renderRefs() {
+  const refs = session.ref_images || [];
+  $('#st-refs').innerHTML = refs.map((u, i) =>
+    `<div class="st-thumb"><img src="${img(u)}" alt="" /><button data-i="${i}" title="移除">×</button></div>`).join('')
+    || '<span class="hint" style="margin:0">没放参考图：纯文生图</span>';
+  syncRefToggles();
+}
+
+async function saveRefs(refs) {
+  if (!sid) await newSession();
+  try {
+    const d = await api(`/api/studio/sessions/${sid}/refs`, { refs });
+    session.ref_images = d.refs; renderRefs();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function addRefs(urls) {
+  const cur = (session && session.ref_images) || [];
+  const next = cur.concat(urls.filter(u => !cur.includes(u)));
+  if (next.length > MAX_REFS) toast(`参考图最多 ${MAX_REFS} 张，多的没加`);
+  await saveRefs(next.slice(0, MAX_REFS));
+}
+
+$('#st-refs').onclick = ev => {
+  if (ev.target.dataset.i === undefined) return;
+  const refs = (session.ref_images || []).slice();
+  refs.splice(Number(ev.target.dataset.i), 1);
+  saveRefs(refs);
+};
+$('#st-ref-btn').onclick = () => $('#st-ref-file').click();
+$('#st-ref-file').onchange = async ev => {
+  const urls = await uploadMany(Array.from(ev.target.files || []));
+  ev.target.value = '';
+  if (urls.length) addRefs(urls);
+};
+
+/* ---------------- 结果 ---------------- */
+
+const JOB_LABEL = { queued: '排队中', running: '生成中…' };
+
+function jobHtml(j) {
+  let pic;
+  if (j.status === 'done') {
+    pic = `<a class="st-job-pic has" href="${img(j.url)}" target="_blank"><img src="${img(j.url)}" alt="" loading="lazy" /></a>`;
+  } else if (j.status === 'failed') {
+    pic = `<div class="st-job-pic fail">${esc(j.error || '失败了')}</div>`;
+  } else {
+    pic = `<div class="st-job-pic"><span class="spin"></span>${JOB_LABEL[j.status] || j.status}</div>`;
+  }
+  const acts = [];
+  if (j.status === 'done') {
+    acts.push('<button data-act="look" title="把这张图带进对话，让 AI 看着改提示词">让AI看</button>');
+    acts.push('<button data-act="ref" title="锁住这个人，接着换场景">设为参考</button>');
+  }
+  if (j.status === 'done' || j.status === 'failed') acts.push(`<button data-act="retry">${j.status === 'done' ? '再来一张' : '重试'}</button>`);
+  acts.push('<button data-act="prompt">提示词</button>');
+  if (j.status !== 'running') acts.push('<button data-act="del" class="danger">删</button>');
+  return `<div class="st-job" data-id="${j.id}">${pic}
+    <div class="st-job-meta"><div class="st-job-title" title="${esc(j.title)}">${esc(j.title || '未命名')}${(j.ref_images || []).length ? ' · 参考图' : ''}</div>
+    <div class="st-job-acts">${acts.join('')}</div></div></div>`;
+}
+
+function renderJobs() {
+  const sig = jobs.map(j => j.id + j.status).join(',');
+  const n = s => jobs.filter(j => j.status === s).length;
+  const parts = [];
+  if (n('running')) parts.push(`生成中 ${n('running')}`);
+  if (n('queued')) parts.push(`排队 ${n('queued')}`);
+  if (n('done')) parts.push(`完成 ${n('done')}`);
+  if (n('failed')) parts.push(`失败 ${n('failed')}`);
+  $('#st-jobstat').textContent = parts.join(' · ');
+  if (sig === jobsSig) return;
+  jobsSig = sig;
+  jobsEl.innerHTML = jobs.map(jobHtml).join('')
+    || '<p class="hint" style="grid-column:1/-1">还没出过图。左边提示词卡片上点「生成」。</p>';
+}
+
+jobsEl.addEventListener('click', async ev => {
+  const act = ev.target.dataset.act;
+  if (!act) return;
+  const el = ev.target.closest('.st-job');
+  const j = jobs.find(x => x.id === Number(el.dataset.id));
+  if (!j) return;
+  try {
+    if (act === 'look') {
+      addAttach([j.url]);
+      $('#st-input').focus();
+      $('#st-input').placeholder = '这张图哪里不对？比如：手指变形了 / 比例不协调 / 太灰了';
+    } else if (act === 'ref') {
+      await addRefs([j.url]); toast('已设为出图参考图');
+    } else if (act === 'prompt') {
+      await navigator.clipboard.writeText(j.prompt); toast('这张图用的提示词已复制');
+    } else if (act === 'retry') {
+      if (j.status === 'done') {
+        const d = await api(`/api/studio/sessions/${sid}/jobs`, { items: [{
+          title: j.title, prompt: j.prompt, negative: j.negative, size: j.size,
+          use_ref: (j.ref_images || []).length > 0, count: 1 }] });
+        jobs = d.jobs;
+      } else {
+        await api(`/api/studio/jobs/${j.id}/retry`, {});
+        j.status = 'queued';
+      }
+      renderJobs(); schedule();
+    } else if (act === 'del') {
+      await api(`/api/studio/jobs/${j.id}/delete`, {});
+      jobs = jobs.filter(x => x.id !== j.id); renderJobs();
+    }
+  } catch (e) { toast(e.message, 'err'); }
+});
+
+/* ---------------- 启动 ---------------- */
+
+selEl.onchange = () => { const id = Number(selEl.value); if (id) openSession(id).catch(e => toast(e.message, 'err')); };
+$('#st-new').onclick = () => newSession().catch(e => toast(e.message, 'err'));
+$('#st-del').onclick = async () => {
+  if (!sid || !confirm('删除这个会话和它的生成记录？（已生成的图片文件不会删）')) return;
+  try {
+    await api(`/api/studio/sessions/${sid}/delete`, {});
+    sid = 0; localStorage.removeItem('studio_sid');
+    await boot();
+  } catch (e) { toast(e.message, 'err'); }
+};
+
+async function boot() {
+  const list = await loadSessions();
+  if (!list.some(s => s.id === sid)) sid = list.length ? list[0].id : 0;
+  if (sid) return openSession(sid);
+  session = { messages: [], ref_images: [], status: 'idle' }; jobs = [];
+  chatEl.innerHTML = ''; jobsSig = 'x';
+  renderChat(); renderRefs(); renderJobs();
+}
+boot().catch(e => toast(e.message, 'err'));
+</script>
+{% endblock %}

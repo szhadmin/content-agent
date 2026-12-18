@@ -219,6 +219,11 @@ async def loop(interval_seconds: int = 30) -> None:
             stale_posts = charposts.reap_stale_posts()
             if stale_posts:
                 log.info("已清理卡住的人物图文：%s", stale_posts)
+            from . import studio
+
+            stale_jobs = studio.reap_stale()
+            if stale_jobs:
+                log.info("已清理卡住的生图任务：%s", stale_jobs)
         except Exception:  # noqa: BLE001
             log.exception("清理卡住的生成任务失败")
         try:
