@@ -12,6 +12,7 @@ from .personas import platform_writing_rule
 from .prompts import (
     DEFAULT_STYLE_PROMPT,
     HUMANIZE_PROMPT,
+    REVISE_PROMPT,
     HOT_TOPIC_ANGLE_PROMPT,
     LAYOUT_PROMPT,
     LINES_HUMANIZE_PROMPT,
@@ -246,8 +247,42 @@ def _to_markdown(data: dict[str, Any]) -> str:
     return ""
 
 
+# 写稿时的事实纪律和「爆款写法」。放在 user 消息里、排在账号写作规范之后：
+# 账号规范管「这个号怎么说话」，这两段管「料从哪来」和「怎么让人读下去」。
+FACT_RULES = """事实纪律（比任何写法要求都优先）：
+- 关于这件事本身的事实、数字、日期、原话、公告内容，**只能来自上面的「事实材料」**。
+  材料里没有的不要写，更不许编公告原文、编引语、编数据。
+- 材料里列在「未证实」下面的，只能当成「尚未证实的说法」来写，并说明只有单一来源。
+- 引用原话要说清是谁、在哪说的。材料里「报道里没有的信息」那几条，可以指出「这一点至今没有说明」，但不许替它补答案。
+- 读者可能没看过新闻：前 150 字内要把「谁、哪天、做了什么」交代清楚，再下判断。
+- 材料不多就往字数下限写。同一个意思不要换个说法讲第二遍，同一句原话不要引第二次——
+  料少的稿子靠绕圈凑长度，读者第三段就走了。"""
+
+NO_FACT_RULES = """事实纪律：这次没有查到可用的报道。只就选题本身能确定的部分下判断；
+不许编时间、数字、原话、公告内容；说不准的地方直接写「目前没有公开说明」。"""
+
+VIRAL_RULES = """让人读下去的写法（和账号写作规范冲突时，以账号规范为准）：
+1. 开头两句内必须出现这件事里的一个具体东西：一个数字、一句原话、一个动作或一个画面，并带出冲突。
+   不要背景铺垫，不要「近日」「引发热议」「随着……」。
+2. 全文只打一个点：围绕「轴心」往前推。和轴心无关的材料，再好也不用。
+3. 至少算一笔读者能代入的账——钱、时间、名额、概率——用材料里的数字算；材料里没有数字就不算，别编。
+4. 小标题写成判断（「缺的是时间表」），不写成栏目名（「事件回顾」「各方观点」）。
+5. 留 2-3 句能被单独截图转发的短判断，放进加粗；其余句子老实讲事，不要句句都想当金句。
+6. 结尾的提问落在这件事真实的分歧点上，让两种立场的读者都想回一句。"""
+
+
 def generate_article(*, topic: str, author: str, extra: str = "",
-                     digest_hint: str = "", account: dict | None = None) -> dict[str, Any]:
+                     digest_hint: str = "", account: dict | None = None,
+                     brief: str = "", axis: str = "", dispute: str = "",
+                     roomy: bool = False) -> dict[str, Any]:
+    """写一篇稿。
+
+    brief：research.py 提炼的事实材料（没查到就留空，走 NO_FACT_RULES）。
+    axis / dispute：选题打分时定下的切入点和争议点。以前只存进选题记录、没传给写稿，
+                    等于选题时想好了角度，动笔时又让模型自己重新猜一遍。
+    roomy：后面还要过「去 AI 味」时传 True——那一步会删掉一成多的水分，
+           初稿贴着下限写的话，去完味就不够字数，只能回头注水。
+    """
     from .checks import cjk_count, word_range
 
     # 字数由设置页控制，写作提示词 / 自检 / 超长压缩吃同一个值
@@ -256,6 +291,16 @@ def generate_article(*, topic: str, author: str, extra: str = "",
     system = style_prompt(author, account).replace("500-800", f"{min_w}-{max_w}")
     platform = (account or {}).get("platform") or "wechat"
     user = [f"今天的选题：{topic}"]
+    if axis or dispute:
+        user.append("这篇的轴心（全文围绕它写，不要另起炉灶）："
+                    + (axis or "自定")
+                    + (f"\n争议在哪：{dispute}" if dispute else ""))
+    if brief:
+        user.append("事实材料（已从多篇报道里核对整理）：\n" + brief)
+        user.append(FACT_RULES)
+    else:
+        user.append(NO_FACT_RULES)
+    user.append(VIRAL_RULES)
     if digest_hint:
         user.append(f"补充事实/角度：{digest_hint}")
     if extra:
@@ -265,7 +310,9 @@ def generate_article(*, topic: str, author: str, extra: str = "",
     tag_lo, tag_hi = TAG_COUNTS.get(platform, TAG_COUNTS["wechat"])
     user.append(
         "硬性要求：\n"
-        f"1. 纯正文控制在 {min_w}-{max_w} 汉字之间，超过 {hard_cap} 字这篇就作废。\n"
+        f"1. 纯正文控制在 {min_w}-{max_w} 汉字之间，超过 {hard_cap} 字这篇就作废。"
+        + (f"这是初稿，写到 {int(min_w + (max_w - min_w) * 0.7)}-{max_w} 字，后面还要删改。" if roomy else "")
+        + "\n"
         "2. 正文里必须有 5-8 处 **加粗**（标在关键判断句上），1-2 个 ## 小标题，小标题不要带「一、二、三」序号。\n"
         f"3. 结尾留一句具体的互动提问；然后**空一行，在全文最后单独一行**给 {tag_lo}-{tag_hi} 个 #话题标签。\n"
         "   **只给这一组，不要再按平台分成「公众号话题」「点评话题」两块，也不要写平台名**——\n"
@@ -495,12 +542,107 @@ def compress(markdown: str, keep: int = 650) -> str:
     return out.strip()
 
 
-def humanize(markdown: str) -> str:
+def _strip_fence(out: str) -> str:
+    out = (out or "").strip()
+    out = re.sub(r"^```(?:markdown)?\s*", "", out)
+    return re.sub(r"\s*```$", "", out).strip()
+
+
+def _brief_block(brief: str) -> str:
+    return f"\n事实材料（补内容、换具体说法时只能从这里取）：\n{brief}\n" if brief else ""
+
+
+def humanize(markdown: str, *, lo: int | None = None, hi: int | None = None,
+             brief: str = "") -> str:
+    """去 AI 味，改一遍。只管改，改得合不合格由 polish() 用代码验收。"""
+    from .checks import word_range
+
+    if lo is None or hi is None:
+        lo, hi = word_range()
     out = chat([
-        {"role": "system", "content": "你是中文母语的公众号编辑，只输出改写后的 Markdown 正文。"},
-        {"role": "user", "content": HUMANIZE_PROMPT.format(content=markdown)},
-    ], temperature=0.8)
-    return out.strip()
+        {"role": "system", "content": "你是中文母语的公众号终审编辑，只输出改写后的 Markdown 正文。"},
+        {"role": "user", "content": HUMANIZE_PROMPT.format(
+            lo=lo, hi=hi, brief_block=_brief_block(brief), content=markdown)},
+    ], temperature=0.7)
+    return _strip_fence(out)
+
+
+def revise(markdown: str, issues: list[str], *, brief: str = "") -> str:
+    """按验收意见定点返工：只修列出来的问题。"""
+    out = chat([
+        {"role": "system", "content": "你是中文母语的公众号终审编辑，只输出改好的 Markdown 正文。"},
+        {"role": "user", "content": REVISE_PROMPT.format(
+            issues="\n".join(f"{i}. {x}" for i, x in enumerate(issues, 1)),
+            brief_block=_brief_block(brief), content=markdown)},
+    ], temperature=0.5)
+    return _strip_fence(out)
+
+
+# 验收不过最多返工几轮。两轮还不过就收手：继续改下去句子会越改越碎。
+POLISH_ROUNDS = 2
+
+
+def polish(markdown: str, *, lo: int | None = None, hi: int | None = None,
+           brief: str = "", log=None) -> str:
+    """去 AI 味 + 验收返工：改一遍 → 用代码数指标 → 不达标把具体问题丢回去再改。
+
+    每一步都留着「目前最好的一版」（问题条数最少的），哪一轮改坏了就不采用：
+      · 模型返回空的、或者把稿子砍掉四成以上 → 这轮作废
+      · 返工后问题反而变多 → 保留上一版
+    log：可选的回调，接收一行进度文字（写进稿子的生成日志）。
+    """
+    from . import taste
+    from .checks import cjk_count, word_range
+
+    if lo is None or hi is None:
+        lo, hi = word_range()
+    say = log or (lambda _line: None)
+    base_words = max(cjk_count(markdown), 1)
+
+    def usable(text: str) -> bool:
+        return bool(text) and cjk_count(text) >= base_words * 0.6
+
+    best = markdown
+    best_rep = taste.report(markdown, lo=lo, hi=hi)
+    say("初稿体检：" + taste.summary(best_rep))
+
+    try:
+        cand = humanize(markdown, lo=lo, hi=hi, brief=brief)
+    except LLMError as exc:
+        say(f"去 AI 味失败（保留初稿）：{exc}")
+        return best
+    if not usable(cand):
+        say("去 AI 味返回的稿子不完整，保留初稿")
+        return best
+    # 去味这一步本来就该删东西，所以只要可用就采用；之后的返工才比较问题条数
+    best, best_rep = cand, taste.report(cand, lo=lo, hi=hi, baseline=markdown, brief=brief)
+    say("去味后：" + taste.summary(best_rep))
+
+    for n in range(1, POLISH_ROUNDS + 1):
+        if best_rep["ok"]:
+            break
+        say(f"验收未过 {len(best_rep['issues'])} 项，返工第 {n} 轮：" + "；".join(
+            x.split("：")[0][:24] for x in best_rep["issues"]))
+        try:
+            cand = revise(best, best_rep["issues"], brief=brief)
+        except LLMError as exc:
+            say(f"返工失败（保留上一版）：{exc}")
+            break
+        if not usable(cand):
+            say("返工返回的稿子不完整，保留上一版")
+            break
+        rep = taste.report(cand, lo=lo, hi=hi, baseline=markdown, brief=brief)
+        if len(rep["issues"]) < len(best_rep["issues"]):
+            best, best_rep = cand, rep
+            say("返工后：" + taste.summary(rep))
+        else:
+            say("这轮没改好，保留上一版")
+            break
+    if best_rep["ok"]:
+        say("去 AI 味验收通过")
+    else:
+        say("仍有未过项（已是能改到的最好一版）：" + "；".join(best_rep["issues"])[:300])
+    return best
 
 
 def humanize_short(text: str) -> str:

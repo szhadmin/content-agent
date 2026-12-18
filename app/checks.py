@@ -177,8 +177,8 @@ def run_checks(title: str, digest: str, markdown: str,
         if stats["bold"] > 8:
             warnings.append(f"加粗 {stats['bold']} 处偏多，建议突出少量结论")
     else:
-        if "？" not in (title or "") and "?" not in (title or ""):
-            warnings.append("标题里没有反问句，不符合「反问 + 结论」句式")
+        if "？" in (title or "") or "?" in (title or ""):
+            warnings.append("标题带了问号：评论稿标题用「点名主体 + 事件」的陈述句，不靠问句勾好奇")
         if stats["subheads"] == 0:
             warnings.append("没有小标题，建议加 1-2 处")
         elif stats["subheads"] > 3:

@@ -54,6 +54,13 @@ def seed_defaults() -> None:
     # 定时任务生成完是否再走一遍「去 AI 味」改写（默认开）
     if db.get_setting("humanize_schedule") is None:
         db.set_setting("humanize_schedule", 1)
+    # 标题规则改了（不再用「反问 + 结论」）：库里存的规范如果还是旧默认的那段原文，换成新的
+    from .prompts import LEGACY_TITLE_SECTION, NEW_TITLE_SECTION
+    sp = db.get_setting("style_prompt") or ""
+    norm = sp.replace(chr(13) + chr(10), chr(10))
+    if LEGACY_TITLE_SECTION.strip() in norm:
+        db.set_setting("style_prompt", norm.replace(LEGACY_TITLE_SECTION.strip(),
+                                                    NEW_TITLE_SECTION.strip()))
 
 
 @asynccontextmanager
@@ -610,11 +617,9 @@ async def api_article_humanize(article_id: int, request: Request):
         return redirect
     art = pipeline.get_article(article_id)
     try:
-        md = await asyncio.to_thread(writer.humanize, art["markdown"])
+        md = await asyncio.to_thread(pipeline.polish_article, article_id)
     except writer.LLMError as exc:
         return fail(str(exc))
-    pipeline.save_article(article_id, markdown=md)
-    pipeline.log_append(article_id, "已过去 AI 味")
     return ok(markdown=md)
 
 

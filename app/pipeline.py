@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (aigen, characters, checks, cover as cover_mod, db, images, imgsource,
-               render, topics, writer)
+               render, research, topics, writer)
 from .settings import ARTICLE_DIR, PLATFORM_LABELS, UPLOAD_DIR
 from .wechat import WechatClient, WechatError, client_for
 
@@ -130,6 +130,55 @@ def save_article(article_id: int, **fields: Any) -> dict[str, Any]:
         data["updated_at"] = db.now()
         db.update("articles", article_id, data)
     return get_article(article_id)
+
+
+def cached_research(art: dict[str, Any], topic: str = "") -> dict[str, Any]:
+    """稿子上存着的事实材料。topic 传了就要求是同一个选题的（换题重写不能用旧料）。"""
+    try:
+        d = json.loads(art.get("research") or "{}")
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(d, dict) or (topic and d.get("topic") != topic):
+        return {}
+    return d
+
+
+def save_research(article_id: int, res: dict[str, Any]) -> None:
+    db.update("articles", article_id, {"research": json.dumps(res, ensure_ascii=False)})
+
+
+def research_for(article_id: int, topic: str) -> dict[str, Any]:
+    """给这篇稿查事实：有缓存用缓存，没有就现查，结果存回稿子并写日志。"""
+    art = get_article(article_id)
+    res = cached_research(art, topic)
+    if res.get("ok"):
+        srcs = res.get("sources") or []
+    else:
+        res = research.research(topic)
+        save_research(article_id, res)
+        srcs = res.get("sources") or []
+    if res.get("ok"):
+        media = sum(1 for s in srcs if s.get("media"))
+        log_append(article_id, f"查事实：{len(srcs)} 篇报道（媒体 {media} 篇）— "
+                   + "、".join(dict.fromkeys(s.get("source") or "" for s in srcs)))
+    else:
+        log_append(article_id, f"查事实：没拿到可用材料（{res.get('why') or '原因不明'}），"
+                               "这篇只能就选题本身写，不会编细节")
+    return res
+
+
+def polish_article(article_id: int) -> str:
+    """文章页「去 AI 味」按钮：对现有正文走一遍 改写 → 验收 → 返工。"""
+    art = get_article(article_id)
+    acc = get_account(art["account_id"])
+    q = check_kwargs(acc)
+    lo, hi = checks.word_range()
+    md = writer.polish(art["markdown"], lo=q.get("min_words") or lo, hi=q.get("max_words") or hi,
+                       brief=cached_research(art).get("brief") or "",
+                       log=lambda line: log_append(article_id, line))
+    md = writer.normalize_tags(render.normalize_markdown(md), acc.get("platform") or "wechat")
+    save_article(article_id, markdown=md)
+    return md
 
 
 def log_append(article_id: int, line: str) -> None:
@@ -585,16 +634,35 @@ def run_generation(article_id: int, *, extra: str = "", humanize: bool | None = 
         return _run_photo_mode(article_id, art, acc, topic_text, extra, humanize)
 
     log_append(article_id, f"开始生成：{topic_text}")
+    qkwargs = check_kwargs(acc)
+    profile = qkwargs.get("profile", "article")
+    w_lo, w_hi = checks.word_range()
+    w_lo, w_hi = qkwargs.get("min_words") or w_lo, qkwargs.get("max_words") or w_hi
+
+    # 先查事实再动笔。只有评论类长文走这一步：地方史、测评那几类不是追新闻的，
+    # 拿选题去搜新闻只会搜回一堆不相干的东西。
+    brief = ""
+    if profile == "article" and int(db.get_setting("research_enabled", 1) or 0):
+        _set_stage(article_id, "research", "正在查这件事的报道（约 20-40 秒）")
+        brief = research_for(article_id, topic_text).get("brief") or ""
+
+    # 选题打分时定的切入点和争议点，交给写稿（「弱热点日」那句是说明，不是争议点）
+    axis = str((topic_row or {}).get("axis") or "").strip()
+    dispute = str((topic_row or {}).get("decision_reason") or "").strip()
+    if dispute.startswith("弱热点日"):
+        dispute = ""
+
     _set_stage(article_id, "writing", "正在写稿（约 20-60 秒）")
-    data = writer.generate_article(topic=topic_text, author=author, extra=extra, account=acc)
+    data = writer.generate_article(topic=topic_text, author=author, extra=extra, account=acc,
+                                   brief=brief, axis=axis, dispute=dispute,
+                                   roomy=bool(humanize))
 
     markdown = render.normalize_markdown(data["markdown"])
     if humanize:
-        log_append(article_id, "去 AI 味改写中…")
-        try:
-            markdown = render.normalize_markdown(writer.humanize(markdown))
-        except writer.LLMError as exc:
-            log_append(article_id, f"去 AI 味失败（已跳过）：{exc}")
+        _set_stage(article_id, "polish", "正在去 AI 味并验收（约 30-90 秒）")
+        markdown = render.normalize_markdown(writer.polish(
+            markdown, lo=w_lo, hi=w_hi, brief=brief,
+            log=lambda line: log_append(article_id, line)))
     # 标签只留一组、放最底部（模型经常一次给「公众号话题」「点评话题」两块）
     markdown = writer.normalize_tags(markdown, acc.get("platform") or "wechat")
 
@@ -603,20 +671,24 @@ def run_generation(article_id: int, *, extra: str = "", humanize: bool | None = 
     kw = data["keywords"] or ((topic_row or {}).get("keywords") or [])
 
     # 标题生成与质检共享账号规则，不能将旧账号统一强套 ≤15 字反问句。
-    qkwargs = check_kwargs(acc)
-    profile = qkwargs.get("profile", "article")
+    # 评论稿的标题是「点名主体 + 事件」的陈述句，不带问号（2026-11-09 改规；
+    # 以前这里反过来强制要问号，会把账号规范里写明「不用疑问式」的标题改成问句）。
     title_min = qkwargs.get("title_min", 0)
     title_max = qkwargs.get("title_max", 15)
-    needs_question = profile == "article"
+    no_question = profile == "article"
+
+    def _has_q(t: str) -> bool:
+        return "？" in t or "?" in t
+
     invalid_title = (checks.title_length(title) < title_min or
                      checks.title_length(title) > title_max or
-                     (needs_question and "？" not in title and "?" not in title))
+                     (no_question and _has_q(title)))
     if invalid_title:
         try:
             log_append(article_id, f"标题不合规范（{title}），重新拟标题")
             for cand in writer.suggest_titles(markdown):
                 clen = checks.title_length(cand)
-                if title_min <= clen <= title_max and (not needs_question or "？" in cand or "?" in cand):
+                if title_min <= clen <= title_max and not (no_question and _has_q(cand)):
                     title = cand
                     log_append(article_id, f"改用标题：{cand}")
                     break

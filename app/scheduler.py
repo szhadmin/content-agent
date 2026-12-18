@@ -138,20 +138,47 @@ def run_schedule(schedule: dict[str, Any]) -> dict[str, Any]:
                 "全部候选都命中了硬排除（涉政/案件/通稿/广告等），今天确实没有可写的题；"
                 "完整决策卡见本任务日志")
         selection = scored.get("decision_reason") or ""
+        axis = scored.get("axis") or ""
+
+        # 选中的题查不到报道就没法写实（只能空谈或者编），先换榜上下一条够分的再试。
+        # 最多看 3 条；都查不到就还写第一条——宁可出一篇只谈词条本身的稿，也不空档。
+        acc = pipeline.get_account(acc_id)
+        found: dict[str, Any] | None = None
+        if (pipeline.check_kwargs(acc).get("profile", "article") == "article"
+                and int(db.get_setting("research_enabled", 1) or 0)
+                and (acc.get("content_mode") or "article") != "photo"):
+            from . import research
+
+            pool = [picked] + [x for x in scored.get("ranked") or []
+                               if x is not picked and int(x.get("total") or 0) >= 50][:2]
+            tried: list[str] = []
+            for cand in pool:
+                res = research.research(cand["word"])
+                if res.get("ok"):
+                    found = res
+                    if cand is not picked:
+                        card += (f"\n\n换题：{'、'.join(tried)} 查不到可用报道，"
+                                 f"改写《{cand['word']}》（{cand.get('total')} 分）")
+                        db.update("jobs", job_id, {"log": card})
+                        picked = cand
+                        axis = cand.get("axis") or ""
+                        selection = (cand.get("why") or {}).get("C") or ""
+                    break
+                tried.append(f"《{cand['word']}》（{res.get('why')}）")
 
         topic_id = topics.remember(
             day, schedule["slot"], picked["word"], source="weibo",
             rank=picked.get("rank"), heat=picked.get("num"),
             note=card,
             score=int(picked.get("total") or 0),
-            axis=scored.get("axis") or "",
+            axis=axis,
             decision_reason=selection,
             account_id=acc_id,
         )
         db.update("jobs", job_id,
-                  {"log": f"选题：{picked['word']}（{scored['total']} 分 [{scored['grade']}]"
+                  {"log": f"选题：{picked['word']}（{picked.get('total')} 分 [{picked.get('grade') or scored['grade']}]"
                           f"{'，弱热点日降级' if scored.get('weak_day') else ''}，"
-                          f"轴心 {scored.get('axis') or '待定'}）"})
+                          f"轴心 {axis or '待定'}）"})
 
         # 2. 建文章 + 生成
         article_id = pipeline.create_article(
@@ -160,6 +187,8 @@ def run_schedule(schedule: dict[str, Any]) -> dict[str, Any]:
         )
         db.execute("UPDATE topics SET article_id=? WHERE id=?", (article_id, topic_id))
         db.update("jobs", job_id, {"article_id": article_id})
+        if found:
+            pipeline.save_research(article_id, found)   # 写稿时直接用，不再搜第二遍
 
         pipeline.run_generation(
             article_id,

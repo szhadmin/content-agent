@@ -786,7 +786,8 @@ function setEditingEnabled(on) {
 
 function stageText(p) {
   const map = {
-    queued: '排队中…', writing: '正在写稿…', images: '正在抓配图…',
+    queued: '排队中…', research: '正在查这件事的报道…', writing: '正在写稿…',
+    polish: '正在去 AI 味并验收…', images: '正在抓配图…',
     done: '收尾中…', failed: '生成失败',
   };
   return map[p.stage] || '生成中…';

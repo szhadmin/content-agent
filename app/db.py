@@ -242,6 +242,9 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
             "tt_state": "TEXT NOT NULL DEFAULT '{}'",
             # 稿件跟账号走，平台冗余一份，列表筛选不用每次 join
             "platform": "TEXT NOT NULL DEFAULT 'wechat'",
+            # 写稿前查到的事实材料（JSON：topic/brief/sources/ok/why/at），
+            # 重新生成、手动去 AI 味时直接复用，不用每次重搜
+            "research": "TEXT NOT NULL DEFAULT ''",
         },
         "schedules": {
             "push_draft": "INTEGER NOT NULL DEFAULT 1",
